@@ -217,6 +217,130 @@ function LogModal({tr,item,onClose,onSaved,toast}){
     ));
 }
 
+/* ================= ARCHIVE HELPERS =================
+   Any customer who has a logged contact is moved out of the working list
+   and is only visible under "Archived" (with an outcome filter). */
+const riyDate = iso => new Intl.DateTimeFormat("en-CA",{timeZone:TZ}).format(new Date(iso)); // timestamptz -> YYYY-MM-DD (Riyadh)
+const outBadgeCls = o => "badge "+(o==="converted"?"b-ok":o==="interested"?"b-due":o==="wrong_number"||o==="not_interested"?"b-over":"b-later");
+/* fetch every matching contact (pages of 1000), newest first */
+async function fetchContacts(build){
+  const out=[];
+  for(let i=0;i<50000;i+=1000){
+    const r=await build().order("contacted_at",{ascending:false}).range(i,i+999);
+    if(r.error) return {error:r.error};
+    out.push(...(r.data||[]));
+    if(!r.data || r.data.length<1000) break;
+  }
+  return {data:out};
+}
+/* latest contact per customer + ref_key */
+function latestByKey(list){
+  const m={};
+  list.forEach(c=>{ const k=c.customer_code+"|"+(c.ref_key||""); if(!m[k] || c.contacted_at>m[k].contacted_at) m[k]=c; });
+  return m;
+}
+async function loadCustomers(codes){
+  const out={}; const list=[...new Set(codes.filter(Boolean))];
+  for(let i=0;i<list.length;i+=200){
+    const r=await sb.from("mkt_customers").select("*").in("customer_code",list.slice(i,i+200));
+    (r.data||[]).forEach(x=>out[x.customer_code]=x);
+  }
+  return out;
+}
+async function loadNames(ids){
+  const out={}; const list=[...new Set(ids.filter(Boolean))];
+  if(!list.length) return out;
+  const r=await sb.from("profiles").select("id,full_name").in("id",list);
+  (r.data||[]).forEach(x=>out[x.id]=x.full_name);
+  return out;
+}
+function OutcomeFilter({tr,value,onChange}){
+  return h("label",null,tr("الرد","Response"),
+    h("select",{value,onChange:e=>onChange(e.target.value)},
+      h("option",{value:""},tr("كل الردود","All responses")),
+      OUTCOMES.map(o=>h("option",{key:o[0],value:o[0]},tr(o[1],o[2])))));
+}
+function ViewToggle({tr,view,setView}){
+  return h("div",{className:"seg",style:{marginBottom:12}},
+    h("button",{className:view==="active"?"on":"",onClick:()=>setView("active")},tr("قيد المتابعة","To contact")),
+    h("button",{className:view==="archived"?"on":"",onClick:()=>setView("archived")},tr("📁 المؤرشف (تم التواصل)","📁 Archived (contacted)")));
+}
+
+/* Archived list for one module.
+   refKey  -> only contacts for that ref_key (coupon month), no date range
+   itemOf  -> (contact) => text describing the item / reason */
+function Archive({tr,toast,module,refKey,itemOf,branchOf}){
+  const t=todayStr();
+  const [from,setFrom]=useState(t.slice(0,8)+"01");
+  const [to,setTo]=useState(t);
+  const [outcome,setOutcome]=useState("");
+  const [branch,setBranch]=useState("");
+  const [q,setQ]=useState("");
+  const [rows,setRows]=useState(null);
+  const [cust,setCust]=useState({});
+  const [names,setNames]=useState({});
+  const [log,setLog]=useState(null);
+
+  const load=useCallback(async()=>{
+    setRows(null);
+    const r=await fetchContacts(()=>{
+      let qy=sb.from("mkt_contacts").select("*").eq("module",module);
+      if(refKey) qy=qy.eq("ref_key",refKey);
+      else qy=qy.gte("contacted_at",from+"T00:00:00+03:00").lte("contacted_at",to+"T23:59:59+03:00");
+      return qy;
+    });
+    if(r.error){ toast(r.error.message,true); setRows([]); return; }
+    const latest=Object.values(latestByKey(r.data)).sort((a,b)=>b.contacted_at.localeCompare(a.contacted_at));
+    setRows(latest);
+    setCust(await loadCustomers(latest.map(x=>x.customer_code)));
+    setNames(await loadNames(latest.map(x=>x.contacted_by)));
+  },[module,refKey,from,to]);
+  useEffect(()=>{ load(); },[load]);
+
+  const all=rows||[];
+  const brOf=c=>(branchOf&&branchOf(c))||(cust[c.customer_code]||{}).branch||"";
+  const branches=useMemo(()=>[...new Set(all.map(brOf).filter(Boolean))].sort(),[rows,cust]);
+  const counts=useMemo(()=>{ const m={}; all.forEach(c=>m[c.outcome]=(m[c.outcome]||0)+1); return m; },[rows]);
+  const list=all.filter(c=>{ const cu=cust[c.customer_code]||{};
+    return (!outcome||c.outcome===outcome) && (!branch||brOf(c)===branch)
+      && match(q,cu.customer_name,c.customer_code,cu.phone,itemOf?itemOf(c):"",c.notes,c.coupon_code); });
+  const OUT=Object.fromEntries(OUTCOMES.map(o=>[o[0],tr(o[1],o[2])]));
+
+  return h(React.Fragment,null,
+    h("div",{className:"stats"},
+      h("div",{className:"stat",style:{cursor:"pointer"},onClick:()=>setOutcome("")},h("b",{className:"num"},all.length),h("span",null,tr("مؤرشف","Archived"))),
+      OUTCOMES.map(o=>h("div",{key:o[0],className:"stat",style:{cursor:"pointer",outline:outcome===o[0]?"2px solid var(--pri)":"none"},onClick:()=>setOutcome(outcome===o[0]?"":o[0])},
+        h("b",{className:"num"},counts[o[0]]||0),h("span",null,tr(o[1],o[2]))))),
+    h("div",{className:"bar"},
+      !refKey && h("label",null,tr("تاريخ التواصل من","Contacted from"),h("input",{type:"date",value:from,onChange:e=>setFrom(e.target.value)})),
+      !refKey && h("label",null,tr("إلى","To"),h("input",{type:"date",value:to,onChange:e=>setTo(e.target.value)})),
+      h(OutcomeFilter,{tr,value:outcome,onChange:setOutcome}),
+      h(BranchFilter,{tr,branches,value:branch,onChange:setBranch}),
+      h(SearchBox,{tr,value:q,onChange:setQ}),
+      h("span",{className:"sub"},tr("آخر رد مسجل لكل عميل. «تسجيل مرة أخرى» يضيف ردًا جديدًا.","Latest logged response per customer. \"Log again\" adds a new response."))),
+    h("div",{className:"card scroll"},
+      rows===null ? h("div",{className:"empty"},"…")
+      : !list.length ? h("div",{className:"empty"},tr("لا يوجد عملاء مؤرشفون بهذا الفلتر.","No archived customers match this filter."))
+      : h("table",{className:"tbl"},
+          h("thead",null,h("tr",null,
+            h("th",null,tr("العميل","Customer")),h("th",null,tr("الجوال","Phone")),h("th",null,tr("الصنف / السبب","Item / reason")),
+            h("th",null,tr("الرد","Response")),h("th",{className:"hide-sm"},tr("تاريخ التواصل","Contacted")),
+            h("th",{className:"hide-sm"},tr("ملاحظات","Notes")),h("th",{className:"hide-sm"},tr("بواسطة","By")),h("th",null,""))),
+          h("tbody",null,list.map(c=>{ const cu=cust[c.customer_code]||{}; const item=itemOf?itemOf(c):"";
+            return h("tr",{key:c.id},
+            h("td",null,h("div",null,cu.customer_name||"—"),h("div",{className:"sub num"},c.customer_code)),
+            h("td",null,h(Phone,{phone:cu.phone,tr})),
+            h("td",null,h("div",{className:"sub"},item||"—"),brOf(c)&&h("div",{className:"sub"},brOf(c))),
+            h("td",null,h("span",{className:outBadgeCls(c.outcome)},OUT[c.outcome]||"—"),c.coupon_code&&h("div",{className:"sub num"},LTR(c.coupon_code))),
+            h("td",{className:"hide-sm num"},LTR(new Date(c.contacted_at).toLocaleString("en-GB",{timeZone:TZ,dateStyle:"short",timeStyle:"short"}))),
+            h("td",{className:"hide-sm"},c.notes||""),
+            h("td",{className:"hide-sm"},names[c.contacted_by]||""),
+            h("td",null,h("button",{className:"btn sm",onClick:()=>setLog({module,customer_code:c.customer_code,customer_name:cu.customer_name,ref_key:c.ref_key,label:item})},tr("تسجيل مرة أخرى","Log again")))); }))
+        )),
+    log && h(LogModal,{tr,item:log,toast,onClose:()=>setLog(null),onSaved:()=>{setLog(null);load();}})
+  );
+}
+
 function BranchFilter({tr,branches,value,onChange}){
   return h("label",null,tr("الفرع","Branch"),
     h("select",{value,onChange:e=>onChange(e.target.value)},
@@ -285,6 +409,8 @@ function Refill({tr,toast,onCount,ar}){
   const [log,setLog]=useState(null);
   const [cats,setCats]=useState({});
   const [cat,setCat]=useState("");
+  const [view,setView]=useState("active");
+  const [prodNames,setProdNames]=useState({});   // product_ref -> name (for archive)
 
   const load=useCallback(async()=>{
     setRows(null);
@@ -292,11 +418,22 @@ function Refill({tr,toast,onCount,ar}){
       .eq("channel",channel).gte("due_date",from).lte("due_date",to)
       .order("due_date",{ascending:true}).limit(2000);
     if(r.error){ toast(r.error.message,true); setRows([]); return; }
-    setRows(r.data||[]);
-    const c=await loadCategories((r.data||[]).map(x=>x.product_ref));
-    if(c._err){ toast(c._err,true); setCats({}); } else setCats(c);
+    const data=r.data||[];
+    setProdNames(m=>{ const n={...m}; data.forEach(x=>{ if(x.product_name) n[x.product_ref]=x.product_name; }); return n; });
+    // a refill counts as contacted when a contact was logged on/after the last purchase (= this refill cycle)
+    const minLp=data.reduce((m,x)=>{ const d=String(x.last_purchase||"").slice(0,10); return d&&(!m||d<m)?d:m; },"");
+    let done={};
+    if(data.length){
+      const c=await fetchContacts(()=>{ let qy=sb.from("mkt_contacts").select("customer_code,ref_key,contacted_at").eq("module","refill");
+        return minLp ? qy.gte("contacted_at",minLp+"T00:00:00+03:00") : qy; });
+      if(c.error) toast(c.error.message,true); else done=latestByKey(c.data);
+    }
+    setRows(data.filter(x=>{ const c=done[x.customer_code+"|"+x.product_ref];
+      return !(c && riyDate(c.contacted_at)>=String(x.last_purchase||"").slice(0,10)); }));
+    const cc=await loadCategories(data.map(x=>x.product_ref));
+    if(cc._err){ toast(cc._err,true); setCats({}); } else setCats(cc);
   },[channel,from,to]);
-  useEffect(()=>{ load(); },[load]);
+  useEffect(()=>{ if(view==="active") load(); },[load,view]);
 
   const branches=useMemo(()=>[...new Set((rows||[]).map(r=>r.branch).filter(Boolean))].sort(),[rows]);
   const groups=useMemo(()=>[...new Set((rows||[]).map(r=>subCat(cats[r.product_ref])).filter(Boolean))].sort(),[rows,cats]);
@@ -309,7 +446,12 @@ function Refill({tr,toast,onCount,ar}){
                   : r.days_left<=5 ? h("span",{className:"badge b-due"},r.days_left===0?tr("اليوم","Today"):tr("بعد "+r.days_left+" يوم","In "+r.days_left+" days"))
                   : h("span",{className:"badge b-later"},tr("بعد "+r.days_left+" يوم","In "+r.days_left+" days"));
 
+  if(view==="archived") return h(React.Fragment,null,
+    h(ViewToggle,{tr,view,setView}),
+    h(Archive,{tr,toast,module:"refill",itemOf:c=>prodNames[c.ref_key]||c.ref_key||""}));
+
   return h(React.Fragment,null,
+    h(ViewToggle,{tr,view,setView}),
     h("div",{className:"bar"},
       h("div",{className:"seg"},
         h("button",{className:channel==="cash"?"on":"",onClick:()=>setChannel("cash")},tr("كاش","Cash")),
@@ -353,15 +495,20 @@ function Coupon({tr,toast,onCount}){
   const [rows,setRows]=useState(null);
   const [log,setLog]=useState(null);
   const [open,setOpen]=useState({});   // customer_code -> show all qualifying bills
+  const [view,setView]=useState("active");
 
   const load=useCallback(async()=>{
     setRows(null); setOpen({});
     const r=await sb.from("mkt_coupon_targets").select("*").eq("month",month+"-01")
       .order("max_bill",{ascending:false}).limit(2000);
     if(r.error){ toast(r.error.message,true); setRows([]); return; }
-    setRows((r.data||[]).map(x=>({...x,bill_list:Array.isArray(x.bill_list)?x.bill_list:[]})));
+    // hide customers already contacted for this month's coupon
+    const c=await fetchContacts(()=>sb.from("mkt_contacts").select("customer_code").eq("module","coupon").eq("ref_key",month));
+    if(c.error) toast(c.error.message,true);
+    const done=new Set((c.data||[]).map(x=>x.customer_code));
+    setRows((r.data||[]).filter(x=>!done.has(x.customer_code)).map(x=>({...x,bill_list:Array.isArray(x.bill_list)?x.bill_list:[]})));
   },[month]);
-  useEffect(()=>{ load(); },[load]);
+  useEffect(()=>{ if(view==="active") load(); },[load,view]);
 
   const branches=useMemo(()=>[...new Set((rows||[]).flatMap(r=>r.bill_list.map(b=>b.branch)).filter(Boolean))].sort(),[rows]);
   const list=(rows||[]).filter(r=>(!branch||r.bill_list.some(b=>b.branch===branch))
@@ -375,7 +522,13 @@ function Coupon({tr,toast,onCount}){
     h("span",null,b.branch),
     h("span",{className:"num"},LTR("#"+b.bill_no)));
 
+  if(view==="archived") return h(React.Fragment,null,
+    h(ViewToggle,{tr,view,setView}),
+    h("div",{className:"bar"},h("label",null,tr("الشهر","Month"),h("input",{type:"month",value:month,onChange:e=>setMonth(e.target.value)}))),
+    h(Archive,{tr,toast,module:"coupon",refKey:month,itemOf:()=>tr("كوبون شهر ","Coupon for ")+month}));
+
   return h(React.Fragment,null,
+    h(ViewToggle,{tr,view,setView}),
     h("div",{className:"bar"},
       h("label",null,tr("الشهر","Month"),h("input",{type:"month",value:month,onChange:e=>setMonth(e.target.value)})),
       h(BranchFilter,{tr,branches,value:branch,onChange:setBranch}),
@@ -419,18 +572,22 @@ function Infant({tr,toast,onCount}){
   const [q,setQ]=useState("");
   const [rows,setRows]=useState(null);
   const [log,setLog]=useState(null);
+  const [view,setView]=useState("active");
+  const [itemsOf,setItemsOf]=useState({});   // customer_code -> items / branch (for archive)
 
   const load=useCallback(async()=>{
     if(!open){ setRows([]); return; }
     setRows(null);
     const r=await sb.from("mkt_infant_targets").select("*").order("spent_60d",{ascending:false}).limit(2000);
     if(r.error){ toast(r.error.message,true); setRows([]); return; }
+    setItemsOf(m=>{ const n={...m}; (r.data||[]).forEach(x=>n[x.customer_code]={items:x.items,branch:x.branch}); return n; });
     // hide customers already contacted since this window opened
-    const c=await sb.from("mkt_contacts").select("customer_code").eq("module","infant").gte("contacted_at",win.start+"T00:00:00+03:00").limit(5000);
+    const c=await fetchContacts(()=>sb.from("mkt_contacts").select("customer_code").eq("module","infant").gte("contacted_at",win.start+"T00:00:00+03:00"));
+    if(c.error) toast(c.error.message,true);
     const done=new Set((c.data||[]).map(x=>x.customer_code));
     setRows((r.data||[]).filter(x=>!done.has(x.customer_code)));
   },[open,win&&win.start]);
-  useEffect(()=>{ load(); },[load]);
+  useEffect(()=>{ if(view==="active") load(); },[load,view]);
 
   const branches=useMemo(()=>[...new Set((rows||[]).map(r=>r.branch).filter(Boolean))].sort(),[rows]);
   const lp=r=>String(r.last_purchase||"").slice(0,10);
@@ -444,7 +601,12 @@ function Infant({tr,toast,onCount}){
   const arrow=col=> sort===col+"_desc"?" ▼":sort===col+"_asc"?" ▲":"";
 
 
+  if(view==="archived") return h(React.Fragment,null,
+    h(ViewToggle,{tr,view,setView}),
+    h(Archive,{tr,toast,module:"infant",itemOf:c=>(itemsOf[c.customer_code]||{}).items||"",branchOf:c=>(itemsOf[c.customer_code]||{}).branch||""}));
+
   return h(React.Fragment,null,
+    h(ViewToggle,{tr,view,setView}),
     h("div",{className:"bar"},
       h(BranchFilter,{tr,branches,value:branch,onChange:setBranch}),
       h(SearchBox,{tr,value:q,onChange:setQ}),
@@ -489,6 +651,7 @@ function Contacts({tr,toast}){
   const [from,setFrom]=useState(t.slice(0,8)+"01");
   const [to,setTo]=useState(t);
   const [mod,setMod]=useState("");
+  const [outcome,setOutcome]=useState("");
   const [rows,setRows]=useState(null);
   const [names,setNames]=useState({});
   const [cust,setCust]=useState({});
@@ -512,28 +675,30 @@ function Contacts({tr,toast}){
   const OUT=Object.fromEntries(OUTCOMES.map(o=>[o[0],tr(o[1],o[2])]));
   const all=rows||[];
   const conv=all.filter(r=>r.outcome==="converted").length;
+  const shown=outcome ? all.filter(r=>r.outcome===outcome) : all;
 
   return h(React.Fragment,null,
     h("div",{className:"bar"},
       h("label",null,tr("من","From"),h("input",{type:"date",value:from,onChange:e=>setFrom(e.target.value)})),
       h("label",null,tr("إلى","To"),h("input",{type:"date",value:to,onChange:e=>setTo(e.target.value)})),
       h("label",null,tr("القسم","Module"),h("select",{value:mod,onChange:e=>setMod(e.target.value)},
-        h("option",{value:""},tr("الكل","All")),Object.entries(MOD).map(([k,v])=>h("option",{key:k,value:k},v))))),
+        h("option",{value:""},tr("الكل","All")),Object.entries(MOD).map(([k,v])=>h("option",{key:k,value:k},v)))),
+      h(OutcomeFilter,{tr,value:outcome,onChange:setOutcome})),
     h("div",{className:"stats"},
       h("div",{className:"stat"},h("b",{className:"num"},all.length),h("span",null,tr("تواصل","Contacts"))),
       h("div",{className:"stat"},h("b",{className:"num"},conv),h("span",null,tr("تم البيع","Converted"))),
       h("div",{className:"stat"},h("b",{className:"num"},all.length?Math.round(conv*100/all.length)+"%":"—"),h("span",null,tr("نسبة التحويل","Conversion rate")))),
     h("div",{className:"card scroll"},
       rows===null ? h("div",{className:"empty"},"…")
-      : !all.length ? h("div",{className:"empty"},tr("لا يوجد تواصل مسجل في هذه الفترة.","No contacts logged in this period."))
+      : !shown.length ? h("div",{className:"empty"},tr("لا يوجد تواصل مسجل بهذا الفلتر.","No contacts match this filter."))
       : h("table",{className:"tbl"},
           h("thead",null,h("tr",null,h("th",null,tr("التاريخ","Date")),h("th",null,tr("القسم","Module")),h("th",null,tr("العميل","Customer")),
             h("th",null,tr("النتيجة","Outcome")),h("th",{className:"hide-sm"},tr("كوبون","Coupon")),h("th",{className:"hide-sm"},tr("ملاحظات","Notes")),h("th",{className:"hide-sm"},tr("بواسطة","By")))),
-          h("tbody",null,all.map(r=>h("tr",{key:r.id},
+          h("tbody",null,shown.map(r=>h("tr",{key:r.id},
             h("td",{className:"num"},LTR(new Date(r.contacted_at).toLocaleString("en-GB",{timeZone:TZ,dateStyle:"short",timeStyle:"short"}))),
             h("td",null,MOD[r.module]||r.module),
             h("td",null,h("div",null,cust[r.customer_code]||"—"),h("div",{className:"sub num"},r.customer_code)),
-            h("td",null,h("span",{className:"badge "+(r.outcome==="converted"?"b-ok":r.outcome==="interested"?"b-due":"b-later")},OUT[r.outcome]||"—")),
+            h("td",null,h("span",{className:outBadgeCls(r.outcome)},OUT[r.outcome]||"—")),
             h("td",{className:"hide-sm num"},r.coupon_code||""),
             h("td",{className:"hide-sm"},r.notes||""),
             h("td",{className:"hide-sm"},names[r.contacted_by]||""))))
