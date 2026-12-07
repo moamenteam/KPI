@@ -131,10 +131,11 @@ const initials = s => cleanName(s).split(" ").filter(Boolean).slice(0,2).map(w=>
 /* ---------- HR permission tabs (same keys as hr.html) ---------- */
 const TAB_DEFAULT = ["leave","requests","salary","approvals"];
 const STAFF_TABS  = ["hrLeave","hrReq","payroll"];
-const TAB_KEYS    = ["leave","requests","salary","approvals",...STAFF_TABS];
+const TAB_KEYS    = ["leave","requests","salary","approvals",...STAFF_TABS,"sfdaTool"];
 const hrTabName = (tr,k) => ({leave:tr("إجازاتي","My leave"), requests:tr("طلباتي","My requests"), salary:tr("راتبي","My salary"),
   approvals:tr("الموافقات","Approvals"), hrLeave:tr("الأرصدة والسجل","Balances & record"),
-  hrReq:tr("طلبات الموظفين","Staff requests"), payroll:tr("الرواتب","Payroll")}[k]||k);
+  hrReq:tr("طلبات الموظفين","Staff requests"), payroll:tr("الرواتب","Payroll"),
+  sfdaTool:tr("تقرير صرف الأدوية","Dispensing report")}[k]||k);
 
 /* ---------- policy texts ---------- */
 const POLICY = {
