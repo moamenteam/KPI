@@ -12,6 +12,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <style>
 :root{
   --teal:#0F6B63; --teal2:#E3F0EE; --ink:#1B2826; --muted:#5E6E6B; --line:#D9E2DF;
@@ -160,10 +161,10 @@ const canAct = (me,r) => {
 const SEQ = ["manager","hr","supervisor","ceo"];
 const TAB_DEFAULT = ["leave","requests","salary","approvals"];      // used when no tabs were set for an account
 const STAFF_TABS = ["hrLeave","hrReq","payroll"];                   // these also unlock the data behind them
-const TAB_KEYS = ["leave","requests","salary","approvals",...STAFF_TABS];
+const TAB_KEYS = ["leave","requests","salary","approvals",...STAFF_TABS,"sfdaTool"];
 const tabName = (tr,k) => ({leave:tr("إجازاتي","My leave"), requests:tr("طلباتي","My requests"), salary:tr("راتبي","My salary"),
   approvals:tr("الموافقات","Approvals"), hrLeave:tr("الأرصدة والسجل","Balances & record"), hrReq:tr("طلبات الموظفين","Staff requests"),
-  payroll:tr("الرواتب","Payroll")}[k]||k);
+  payroll:tr("الرواتب","Payroll"), sfdaTool:tr("تقرير صرف الأدوية","Dispensing report")}[k]||k);
 const hasTab = (me,k) => !!me && (me.is_super || (Array.isArray(me.pages) ? me.pages.includes(k) : TAB_DEFAULT.includes(k)));
 const stageName = (tr,s) => ({
   manager:tr("مدير الصيدلية","Pharmacy manager"), hr:tr("الموارد البشرية","HR"),
@@ -717,6 +718,115 @@ function PayrollTab({people,toast,lang}){
   </div>;
 }
 
+/* ---------- dispensing report tool (group by SFDA code) ---------- */
+const COLS = {code:"sfda code", name:"trade drug name", qty:"dispensed trade drug qty by packs", net:"net amount", owner:"reg owner"};
+const normH = h => String(h??"").trim().toLowerCase().replace(/\s+/g," ");
+const r4 = n => Math.round(n*10000)/10000;
+function processDispensing(rows){
+  if (!rows.length) throw new Error("The file has no rows");
+  const heads = Object.keys(rows[0]); const pick = {};
+  for (const [k,want] of Object.entries(COLS)){
+    const h = heads.find(x=>normH(x)===want);
+    if (!h) throw new Error(`Column "${want}" was not found in the file`);
+    pick[k] = h;
+  }
+  const out = new Map(); let totalNet = 0, totalQty = 0, used = 0;
+  for (const r of rows){
+    const code = String(r[pick.code]??"").trim(); if (!code) continue;
+    const qty = num(r[pick.qty]); const net = num(r[pick.net]);
+    totalNet += net; totalQty += qty; used++;
+    const unit = qty ? r4(net/qty) : r4(net);
+    const key = code+"|"+unit;                       // same code + same pack price → one row
+    const o = out.get(key);
+    if (o) o.qty += qty;
+    else out.set(key,{code, name:String(r[pick.name]??"").trim(), qty, unit, owner:String(r[pick.owner]??"").trim()});
+  }
+  const list = [...out.values()];
+  const codes = new Set(list.map(x=>x.code)).size;
+  return {list, rowsIn:used, codes, multiPrice:list.length-codes, totalQty, totalNet,
+    check: list.reduce((s,x)=>s+x.qty*x.unit,0)};
+}
+function buildXlsx(list){
+  const aoa = [["Sfda Code","Trade Drug Name","Dispensed Trade Drug Qty By Packs","Net Amount","Reg Owner"],
+    ...list.map(x=>[x.code,x.name,x.qty,x.unit,x.owner])];
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  for (let i=1;i<aoa.length;i++){ const a = XLSX.utils.encode_cell({r:i,c:0}); ws[a] = {t:"s",v:String(aoa[i][0])}; }  // keep leading zeros
+  ws["!cols"] = [{wch:16},{wch:32},{wch:14},{wch:12},{wch:45}];
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb,ws,"Sheet 1");
+  return wb;
+}
+function SfdaToolTab({me,toast}){
+  const tr = useT();
+  const [res,setRes] = useState(null);
+  const [fname,setFname] = useState("");
+  const [busy,setBusy] = useState(false);
+  const [err,setErr] = useState("");
+  const [log,setLog] = useState([]);
+  const [fk,setFk] = useState(0);
+  const loadLog = () => sb.from("hr_tool_log").select("*").eq("tool","sfda_group").order("created_at",{ascending:false}).limit(100)
+    .then(({data,error})=>{ if(error) setErr(tr("سجل الاستخدام غير متاح — شغّل ملف SQL الخاص بالأداة: ","Usage log not available — run the tool's SQL file: ")+error.message); else setLog(data||[]); });
+  useEffect(()=>{ loadLog(); },[]);
+  const onFile = async file => {
+    setRes(null); setErr(""); if (!file) return;
+    setBusy(true); setFname(file.name);
+    try{
+      const wb = XLSX.read(await file.arrayBuffer(),{type:"array"});
+      const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{defval:"",raw:true});
+      setRes(processDispensing(rows));
+    }catch(e){ setErr(e.message); }
+    setBusy(false);
+  };
+  const download = async () => {
+    const base = fname.replace(/\.[^.]+$/,"");
+    const outName = `${base} - by SFDA.xlsx`;
+    XLSX.writeFile(buildXlsx(res.list), outName);
+    const {error} = await sb.from("hr_tool_log").insert({tool:"sfda_group", actor_name:me?.full_name||null, file_name:fname, output_name:outName,
+      rows_in:res.rowsIn, rows_out:res.list.length, total_qty:res.totalQty, total_net:Math.round(res.totalNet*100)/100});
+    if (error) toast(tr("تم التحميل، لكن لم يُسجّل في السجل: ","Downloaded, but not logged: ")+error.message,true);
+    else { toast(tr("تم تحميل الملف","File downloaded")); loadLog(); }
+  };
+  const reset = () => { setRes(null); setFname(""); setErr(""); setFk(fk+1); };
+  return <>
+    <div className="card">
+      <h2>{tr("تجميع تقرير صرف الأدوية حسب رمز SFDA","Group dispensing report by SFDA code")}</h2>
+      <p className="small muted" style={{marginTop:0}}>{tr(
+        "ارفع ملف التقرير (Excel). يُجمع كل رمز SFDA في صف واحد مع جمع الكميات، ويبقى صافي المبلغ كسعر العبوة دون تغيير. تتم المعالجة على جهازك ولا يُرفع الملف إلى الخادم.",
+        "Upload the report (Excel). Each SFDA code becomes one row with quantities summed; Net Amount stays as the pack price, unchanged. Processing happens on your device — the file is not uploaded to the server.")}</p>
+      <label className="f">{tr("ملف التقرير","Report file")}<input key={fk} type="file" accept=".xlsx,.xls,.csv" onChange={e=>onFile(e.target.files[0]||null)}/></label>
+      {busy && <div className="empty">…</div>}
+      {err && <div className="err" style={{marginTop:10}}>{err}</div>}
+    </div>
+    {res && <div className="card grid" style={{gap:12}}>
+      <div className="grid2">
+        <div className="stat"><b>{res.rowsIn.toLocaleString("en-US")}</b><span>{tr("صفوف الملف الأصلي","Rows in original file")}</span></div>
+        <div className="stat"><b>{res.list.length.toLocaleString("en-US")}</b><span>{tr("صفوف بعد التجميع","Rows after grouping")}</span></div>
+        <div className="stat"><b>{res.totalQty.toLocaleString("en-US")}</b><span>{tr("إجمالي العبوات","Total packs")}</span></div>
+        <div className="stat"><b>{money(res.totalNet)}</b><span>{tr("إجمالي صافي المبلغ (ر.س)","Total net amount (SAR)")}</span></div>
+      </div>
+      {Math.abs(res.check-res.totalNet)>0.05 && <div className="warn">{tr("تنبيه: إجمالي (الكمية × السعر) لا يطابق إجمالي الملف الأصلي — راجع الملف.","Warning: qty × price total doesn't match the original total — check the file.")}</div>}
+      {res.multiPrice>0 && <div className="warn">{tr(`${res.multiPrice} رمز له أكثر من سعر للعبوة، فظهر في أكثر من صف (صف لكل سعر).`,`${res.multiPrice} code(s) have more than one pack price, so they appear on more than one row (one per price).`)}</div>}
+      <div className="row">
+        <button className="btn" onClick={download}>⬇ {tr("تحميل ملف Excel","Download Excel")}</button>
+        <button className="btn sec" onClick={reset}>{tr("ملف آخر","Another file")}</button>
+      </div>
+      <div className="tw" style={{maxHeight:420,overflowY:"auto"}}><table dir="ltr">
+        <thead><tr><th>Sfda Code</th><th>Trade Drug Name</th><th className="num">Qty</th><th className="num">Net Amount</th><th>Reg Owner</th></tr></thead>
+        <tbody>{res.list.slice(0,200).map((x,i)=><tr key={i}><td>{x.code}</td><td>{x.name}</td><td className="num">{x.qty}</td><td className="num">{x.unit}</td><td className="small">{x.owner}</td></tr>)}</tbody>
+      </table></div>
+      {res.list.length>200 && <div className="small muted">{tr("المعاينة تعرض أول 200 صف — الملف المحمّل يحتوي على الكل.","Preview shows the first 200 rows — the downloaded file has all of them.")}</div>}
+    </div>}
+    <div className="card">
+      <h2>{tr("سجل الاستخدام","Usage log")}</h2>
+      <div className="tw"><table>
+        <thead><tr><th>{tr("التاريخ","Date")}</th><th>{tr("المستخدم","User")}</th><th>{tr("الملف","File")}</th><th className="num">{tr("صفوف الأصل","Rows in")}</th><th className="num">{tr("صفوف الناتج","Rows out")}</th><th className="num">{tr("العبوات","Packs")}</th><th className="num">{tr("صافي المبلغ","Net amount")}</th></tr></thead>
+        <tbody>{log.map(x=><tr key={x.id}><td>{new Date(x.created_at).toLocaleString("en-GB",{dateStyle:"short",timeStyle:"short"})}</td><td>{x.actor_name||"—"}</td>
+          <td className="small" dir="ltr">{x.file_name}</td><td className="num">{x.rows_in}</td><td className="num">{x.rows_out}</td><td className="num">{x.total_qty}</td><td className="num">{money(x.total_net)}</td></tr>)}
+        {log.length===0 && <tr><td colSpan="7" className="empty">{tr("لا يوجد استخدام مسجّل بعد","No usage recorded yet")}</td></tr>}</tbody>
+      </table></div>
+    </div>
+  </>;
+}
+
 /* ---------- change password ---------- */
 function PasswordModal({email,recovery,onClose,toast}){
   const tr = useT();
@@ -830,6 +940,7 @@ function App(){
     hasTab(me,"hrLeave") && ["hrLeave",tabName(tr,"hrLeave")],
     hasTab(me,"hrReq") && ["hrReq",tabName(tr,"hrReq"),newReq],
     hasTab(me,"payroll") && ["payroll",tabName(tr,"payroll")],
+    hasTab(me,"sfdaTool") && ["sfdaTool",tabName(tr,"sfdaTool")],
   ].filter(Boolean) : [];
   const active = tabs.find(t=>t[0]===tab) ? tab : (tabs[0]?.[0]||"");
 
@@ -859,6 +970,7 @@ function App(){
         {active==="hrLeave" && <HrLeaveTab me={me} people={people} leaves={leaves} acts={acts} pmap={pmap} toast={toast}/>}
         {active==="hrReq" && <HrRequestsTab srs={srs} pmap={pmap} reload={load} toast={toast}/>}
         {active==="payroll" && <PayrollTab people={people} toast={toast} lang={lang}/>}
+        {active==="sfdaTool" && <SfdaToolTab me={me} toast={toast}/>}
       </>}
     </main>
     {session && (pwOpen||recovery) && <PasswordModal email={session.user.email} recovery={recovery} toast={toast} onClose={()=>{ setPwOpen(false); setRecovery(false); }}/>}
