@@ -23,6 +23,8 @@ const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "
 const when = (d: string, l: string) => new Date(d).toLocaleString(l, { timeZone: "Asia/Riyadh", weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
 function words(x: any) {
   const ann = x.type === "announcement", rem = x.kind === "reminder";
+  const extra: Record<string, string[]> = { approval: ["بانتظار موافقتك", "Waiting for your approval"], released: ["تمت الموافقة وأُرسلت", "Approved and released"], returned: ["أُعيدت إليك للتعديل", "Returned to you"] };
+  if (extra[x.kind]) return { ar: extra[x.kind][0], en: extra[x.kind][1], urgent: x.urgent ? "عاجل · " : "" };
   const ar = rem ? "تذكير: لم تنجزها بعد" : ann ? "تعميم جديد" : "مهمة جديدة";
   const en = rem ? "Reminder: still waiting for you" : ann ? "New announcement" : "New task";
   return { ar, en, urgent: x.urgent ? "عاجل · " : "" };
@@ -34,6 +36,7 @@ function mailHtml(x: any, site: string) {
 <div style="background:#7B6CF6;color:#ffffff;padding:18px 22px;font-size:15px"><b>First Brand</b> · ${w.urgent}${w.ar}<div dir="ltr" style="text-align:right;font-size:12px">${w.en}</div></div>
 <div style="padding:22px;font-size:15px;line-height:1.8"><div>مرحبًا ${esc(x.name)}،</div>
 <div style="font-size:19px;font-weight:bold;margin:8px 0">${esc(x.title)}</div>
+${x.kind === "returned" && x.note ? `<div style="background:#FFE3E8;border-radius:12px;padding:10px 14px;margin:10px 0"><b>السبب:</b> ${esc(x.note)}</div>` : ""}
 ${cut ? `<div style="white-space:pre-wrap">${esc(cut)}</div>` : ""}
 ${x.due_at ? `<div style="background:#FFF1D9;border-radius:12px;padding:10px 14px;margin-top:14px"><b>الموعد النهائي:</b> ${when(x.due_at, "ar-SA-u-ca-gregory-nu-latn")}<div dir="ltr" style="text-align:right;font-size:12px">Deadline: ${when(x.due_at, "en-GB")}</div></div>` : ""}
 ${site ? `<div style="margin-top:20px"><a href="${esc(site)}tasks.html#${x.task_id}" style="background:#5B4BD8;color:#ffffff;text-decoration:none;border-radius:99px;padding:11px 24px;display:inline-block;font-weight:bold">فتح · Open</a></div>` : ""}
