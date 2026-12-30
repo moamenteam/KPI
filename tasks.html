@@ -58,6 +58,12 @@ input[type=checkbox]{width:18px;height:18px;flex:none;margin:0}
 .file span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:210px}
 .file button{border:0;background:none;cursor:pointer;padding:0 2px;font-size:16px;line-height:1}
 .prog{height:8px;border-radius:99px;background:#EFEAFB;overflow:hidden;display:flex} .prog i{display:block;height:100%}
+.steps3{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(3,minmax(84px,1fr));max-width:430px}
+.steps3 li{display:grid;justify-items:center;text-align:center;font-size:12px;line-height:1.5;color:var(--mute);position:relative}
+.steps3 li+li::before{content:"";position:absolute;top:10px;inset-inline-start:-50%;width:100%;height:2px;background:#E4DEF5}
+.steps3 i{width:22px;height:22px;border-radius:50%;background:#fff;border:2px solid #E4DEF5;display:grid;place-items:center;font-style:normal;font-size:12px;color:#fff;position:relative;z-index:1}
+.steps3 b{font-weight:500} .steps3 .yes b{color:var(--ink);font-weight:600} .steps3 .yes i{background:var(--teal);border-color:var(--teal)} .steps3 li.yes+li.yes::before{background:var(--teal)}
+.steps3 .yes:last-child i{background:var(--good);border-color:var(--good)}
 .tw{overflow-x:auto} table{border-collapse:collapse;width:100%;font-size:14px}
 th,td{padding:9px 8px;border-bottom:1px solid var(--line);text-align:start;vertical-align:top} th{white-space:nowrap}
 .num{text-align:center;font-variant-numeric:tabular-nums} .nw{white-space:nowrap}
@@ -169,6 +175,17 @@ function PushCard(){
     {st==="off" && <button type="button" className="btn" disabled={busy} onClick={()=>run(true)}>{busy?"…":tr("تفعيل","Turn on")}</button>}</div>;
 }
 
+/* ---------- status: released → seen → done ---------- */
+const STAGE = {released:["أُرسلت","Released","p-off"], seen:["شوهدت","Seen","p-pend"], done:["أُنجزت","Done","p-ok"]};
+const stageOf = r => r.done_at ? "done" : r.seen_at ? "seen" : "released";
+function Steps({r,t}){
+  const {tr,lang} = useT(), ann = t.kind==="announcement";
+  const st = [["released",r.sent_at||t.created_at],["seen",r.seen_at],["done",r.done_at]];
+  return <ol className="steps3">{st.map(([k,at])=><li key={k} className={at?"yes":""}>
+    <i aria-hidden="true">{at?"✓":""}</i><b>{k==="done"&&ann?tr("اطّلع","Read"):tr(...STAGE[k])}</b><span>{at?fmt(at,lang):"—"}</span></li>)}</ol>;
+}
+const LEVEL = {5:["المستوى 1 · الأعلى","Level 1 · top"],4:["المستوى 2 · الأدمن","Level 2 · admin"],3:["المستوى 3","Level 3"],2:["المستوى 4 · بقية الإدارة","Level 4 · others in management"],0:["موظف","Employee"]};
+
 /* ---------- small pieces ---------- */
 function Seg({value,onChange,options,label}){
   return <div className="seg" role="group" aria-label={label}>{options.map(([k,l])=>
@@ -234,10 +251,12 @@ function TaskCard({r,me,reload,preview}){
       <span className="side">
         {t.cancelled_at ? <span className="pill p-off">{tr("ملغاة","Cancelled")}</span> : r.done_at ? <Res v={res}/> :
           t.due_at ? <span className={"pill "+(res==="missed"?"p-no":Date.parse(t.due_at)-Date.now()<864e5?"p-pend":"p-off")}>{dueLabel(t,tr)}</span> : null}
+        {waiting && <span className={"pill "+STAGE[stageOf(r)][2]}>{r.seen_at?tr("شوهدت","Seen"):tr("جديدة","New")}</span>}
         {t.urgent && waiting && <span className="pill p-no">{tr("عاجل","Urgent")}</span>}
       </span>
     </button>
     {open && <div className="bd">
+      <Steps r={r} t={t}/>
       {t.body && <div className="pre" dir="auto">{t.body}</div>}
       <Files list={t.attachments}/>
       {t.due_at && <div className="small"><span className="muted">{tr("الموعد النهائي: ","Deadline: ")}</span><b>{fmt(t.due_at,lang)}</b></div>}
@@ -330,6 +349,7 @@ function Compose({me,people,reload,goTrack}){
       <div className="plist">{people.filter(p=>!ql||(p.full_name+" "+(p.branch_name||"")).toLowerCase().includes(ql)).map(p=><label key={p.id} className={p.has_account?"":"off"}>
         <input type="checkbox" disabled={!p.has_account} checked={f.people.includes(p.id)} onChange={()=>flip("people",p.id)}/>
         <span>{p.full_name} <span className="muted small">{p.branch_name||""}{p.has_account?"":" · "+tr("بدون حساب","no account")}</span></span></label>)}</div></>}
+    <div className="small muted">{tr(`${LEVEL[me.level][0]}: ترسل إلى من هم أدنى منك فقط.`,`${LEVEL[me.level][1]}: you can send only to people below you.`)}</div>
     <div className="small muted">{tr(`المستلمون: ${to.length}`,`Recipients: ${to.length}`)}{noAcc.length>0&&tr(` · بدون حساب: ${noAcc.length}`,` · without an account: ${noAcc.length}`)}</div>
   </div>
   <div className="card">
@@ -344,9 +364,9 @@ function Compose({me,people,reload,goTrack}){
 }
 
 /* ---------- 3. follow-up ---------- */
-function Progress({c,n}){
-  const w = k => ({width:(n?c[k]/n*100:0)+"%"});
-  return <div className="prog" aria-hidden="true"><i style={{...w("ontime"),background:"var(--good)"}}/><i style={{...w("done"),background:"var(--good)"}}/><i style={{...w("late"),background:"#F2A93B"}}/><i style={{...w("missed"),background:"var(--bad)"}}/></div>;
+function Progress({c,n,seen}){
+  const v = {...c,seen}, w = k => ({width:(n?v[k]/n*100:0)+"%"});
+  return <div className="prog" aria-hidden="true"><i style={{...w("ontime"),background:"var(--good)"}}/><i style={{...w("done"),background:"var(--good)"}}/><i style={{...w("late"),background:"#F2A93B"}}/><i style={{...w("seen"),background:"#C9BFFC"}}/></div>;
 }
 function Track({me,sent,sel,setSel,reload}){
   const {tr,lang,toast} = useT(); const [v,setV] = useState("all"); const [fr,setFr] = useState("all"); const [ask,setAsk] = useState(false);
@@ -354,10 +374,11 @@ function Track({me,sent,sel,setSel,reload}){
   useEffect(()=>{ setFr("all"); window.scrollTo(0,0); },[sel]);
   if (t){
     const c = count(t.rows,t), ann = t.kind==="announcement";
-    const list = t.rows.filter(r=>{ const x=resultOf(r,t); return fr==="all"||(fr==="done"?isDone(x):fr==="late"?x==="late":!isDone(x)); });
+    const list = t.rows.filter(r=>fr==="all"||(fr==="late"?["late","missed"].includes(resultOf(r,t)):stageOf(r)===fr));
+    const mayCancel = !t.cancelled_at && (t.created_by===me.id || me.level>=3&&t.creator_level<me.level);
     const cancel = async () => { setAsk(false); const {error}=await sb.rpc("fbt_cancel",{p_task:t.id}); toast(error?errText(error):tr("أُلغيت","Cancelled"),!!error); reload(); };
-    const csv = () => saveCsv(`task-${dayOf(t.created_at)}.csv`,[[t.title],[tr("الموظف","Employee"),tr("الصيدلية","Pharmacy"),tr("فتحها","Opened"),tr("أُنجزت","Completed"),tr("بواسطة","By"),tr("النتيجة","Result"),tr("ملاحظة","Note")],
-      ...t.rows.map(r=>[r.full_name,r.branch_name,r.seen_at?fmt(r.seen_at,"en"):"",r.done_at?fmt(r.done_at,"en"):"",r.done_by_name,tr(...RES[resultOf(r,t)]),r.note])]);
+    const csv = () => saveCsv(`task-${dayOf(t.created_at)}.csv`,[[t.title],[tr("الموظف","Employee"),tr("الصيدلية","Pharmacy"),tr("الحالة","Status"),tr("أُرسلت","Released"),tr("شوهدت","Seen"),tr("أُنجزت","Done"),tr("بواسطة","By"),tr("النتيجة","Result"),tr("ملاحظة","Note")],
+      ...t.rows.map(r=>[r.full_name,r.branch_name,tr(...STAGE[stageOf(r)]),fmt(r.sent_at,"en"),r.seen_at?fmt(r.seen_at,"en"):"",r.done_at?fmt(r.done_at,"en"):"",r.done_by_name,tr(...RES[resultOf(r,t)]),r.note])]);
     return <>
       <div><button type="button" className="btn sec sm" onClick={()=>setSel("")}>{tr("→ كل المرسل","← All sent")}</button></div>
       <div className="card">
@@ -368,18 +389,17 @@ function Track({me,sent,sel,setSel,reload}){
         {t.body && <div className="pre" dir="auto">{t.body}</div>}<Files list={t.attachments}/>
       </div>
       <div className="stats">
-        <div className="stat"><b>{t.rows.length}</b><span>{tr("المستلمون","Received")}</span></div>
-        <div className="stat"><b>{t.due_at?c.ontime:c.done}</b><span>{t.due_at?tr("أنجزوا في الوقت","Done on time"):tr("أنجزوا","Done")}</span></div>
-        {t.due_at && <div className="stat"><b>{c.late}</b><span>{tr("أنجزوا متأخرين","Done late")}</span></div>}
-        <div className="stat"><b>{c.missed+c.open}</b><span>{tr("لم ينجزوا","Not done")}</span></div></div>
+        <div className="stat"><b>{t.rows.length}</b><span>{tr("أُرسلت إلى","Released to")}</span></div>
+        <div className="stat"><b>{t.rows.filter(r=>r.seen_at).length}</b><span>{tr("شوهدت","Seen")}</span></div>
+        <div className="stat"><b>{c.ontime+c.late+c.done}</b><span>{ann?tr("اطّلعوا","Read"):tr("أُنجزت","Done")}</span></div>
+        {t.due_at && <div className="stat"><b>{c.late+c.missed}</b><span>{tr("متأخرة أو تجاوزت الموعد","Late or past deadline")}</span></div>}</div>
       <div className="card">
-        <div className="row between"><Seg value={fr} onChange={setFr} label={tr("تصفية","Filter")} options={[["all",tr("الكل","All")],["done",tr("أنجز","Done")],["late",tr("متأخر","Late")],["not",tr("لم ينجز","Not done")]]}/>
+        <div className="row between"><Seg value={fr} onChange={setFr} label={tr("تصفية","Filter")} options={[["all",tr("الكل","All")],["released",tr("لم تُشاهد","Not seen")],["seen",tr("شوهدت ولم تُنجز","Seen, not done")],["done",tr("أُنجزت","Done")],["late",tr("متأخرة","Late")]]}/>
           <div className="row"><button type="button" className="btn sec sm" onClick={csv}>{tr("تنزيل Excel (CSV)","Download for Excel (CSV)")}</button>
-            {!t.cancelled_at&&<button type="button" className="btn sec sm" onClick={()=>setAsk(true)}>{ann?tr("إلغاء التعميم","Cancel announcement"):tr("إلغاء المهمة","Cancel task")}</button>}</div></div>
-        <div className="tw"><table><thead><tr><th>{tr("الموظف","Employee")}</th><th>{tr("النتيجة","Result")}</th><th>{tr("فتحها","Opened")}</th><th>{ann?tr("اطّلع","Read"):tr("أُنجزت","Completed")}</th>{!ann&&<th>{tr("الملاحظة والملفات","Note and files")}</th>}</tr></thead>
-          <tbody>{list.map(r=><tr key={r.profile_id}><td><b>{r.full_name}</b><div className="small muted">{r.branch_name||"—"}</div></td><td><Res v={resultOf(r,t)}/></td>
-            <td className="nw small">{r.seen_at?fmt(r.seen_at,lang):tr("لم يفتحها","Not opened")}{r.mailed_at?<div className="muted">✉ {tr("وصله البريد","Emailed")}</div>:r.mail_error?<div style={{color:"var(--bad)"}} title={r.mail_error}>✉ {r.mail_error==="no email address"?tr("لا يوجد بريد","No email address"):tr("فشل البريد","Email failed")}</div>:null}</td>
-            <td className="nw small">{fmt(r.done_at,lang)}{r.done_at&&r.done_by!==r.profile_id&&<div className="muted">{tr("بواسطة ","by ")}{r.done_by_name}</div>}</td>
+            {mayCancel&&<button type="button" className="btn sec sm" onClick={()=>setAsk(true)}>{ann?tr("إلغاء التعميم","Cancel announcement"):tr("إلغاء المهمة","Cancel task")}</button>}</div></div>
+        <div className="tw"><table><thead><tr><th>{tr("الموظف","Employee")}</th><th>{tr("الحالة","Status")}</th><th>{tr("الالتزام بالموعد","Against deadline")}</th>{!ann&&<th>{tr("الملاحظة والملفات","Note and files")}</th>}</tr></thead>
+          <tbody>{list.map(r=><tr key={r.profile_id}><td><b>{r.full_name}</b><div className="small muted">{r.branch_name||"—"}</div></td><td style={{minWidth:290}}><Steps r={r} t={t}/>{r.done_at&&r.done_by!==r.profile_id&&<div className="small muted">{tr("أنجزها ","Done by ")}<bdi>{r.done_by_name}</bdi></div>}</td>
+            <td><Res v={resultOf(r,t)}/>{r.mailed_at?<div className="small muted nw">✉ {tr("وصله البريد","Emailed")}</div>:r.mail_error?<div className="small nw" style={{color:"var(--bad)"}} title={r.mail_error}>✉ {r.mail_error==="no email address"?tr("لا يوجد بريد","No email address"):tr("فشل البريد","Email failed")}</div>:null}</td>
             {!ann&&<td className="small" style={{minWidth:160}}>{r.done_by===r.profile_id&&<>{r.note&&<div className="pre" dir="auto">{r.note}</div>}<Files list={r.files}/></>}</td>}</tr>)}
           {!list.length&&<tr><td colSpan="5" className="empty">{tr("لا أحد","No one")}</td></tr>}</tbody></table></div>
       </div>
@@ -394,10 +414,11 @@ function Track({me,sent,sel,setSel,reload}){
     <div><Seg value={v} onChange={setV} label={tr("تصفية","Filter")} options={[["all",tr("الكل","All")],["open",tr("جارية","In progress")],["late",tr("تجاوزت الموعد","Past deadline")],["done",tr("مكتملة","Complete")]]}/></div>
     {!list.length && <div className="card empty">{tr("لا يوجد شيء هنا","Nothing here")}</div>}
     {list.map(x=>{ const c=count(x.rows,x), n=x.rows.length, d=c.ontime+c.late+c.done; return <article key={x.id} className="card item"><button type="button" className="hd" style={{display:"grid",gap:8,justifyContent:"stretch",gridTemplateColumns:"minmax(0,1fr)"}} onClick={()=>setSel(x.id)}>
-      <span className="row between" style={{alignItems:"flex-start",flexWrap:"nowrap"}}><span style={{minWidth:0}}><b>{x.title}</b><span className="small muted">{x.kind==="announcement"?tr("تعميم","Announcement"):tr("مهمة","Task")} · <bdi>{audienceText(x,tr)}</bdi> · {fmt(x.created_at,lang)}</span></span>
+      <span className="row between" style={{alignItems:"flex-start",flexWrap:"nowrap"}}><span style={{minWidth:0}}><b>{x.title}</b><span className="small muted">{x.kind==="announcement"?tr("تعميم","Announcement"):tr("مهمة","Task")} · <bdi>{audienceText(x,tr)}</bdi>{x.created_by!==me.id&&<> · <bdi>{x.created_by_name}</bdi></>} · {fmt(x.created_at,lang)}</span></span>
         <span className="side">{x.cancelled_at?<span className="pill p-off">{tr("ملغاة","Cancelled")}</span>:<b className="nw" dir="ltr">{d} / {n}</b>}{x.due_at&&!x.cancelled_at&&d<n&&<span className="small muted nw">{dueLabel(x,tr)}</span>}</span></span>
-      {!x.cancelled_at&&<Progress c={c} n={n}/>}
-      {!x.cancelled_at&&<span className="small muted">{[c.ontime&&tr(`${c.ontime} في الوقت`,`${c.ontime} on time`),c.done&&tr(`${c.done} أنجزوا`,`${c.done} done`),c.late&&tr(`${c.late} متأخر`,`${c.late} late`),c.missed&&tr(`${c.missed} لم ينجزوا`,`${c.missed} not done`),c.open&&tr(`${c.open} قيد الانتظار`,`${c.open} waiting`)].filter(Boolean).join(" · ")}</span>}
+      {!x.cancelled_at&&<Progress c={c} n={n} seen={x.rows.filter(r=>r.seen_at&&!r.done_at).length}/>}
+      {!x.cancelled_at&&<span className="row small" style={{gap:6}}><span className="pill p-off">{tr("أُرسلت","Released")} {n}</span><span className="pill p-pend">{tr("شوهدت","Seen")} {x.rows.filter(r=>r.seen_at).length}</span><span className="pill p-ok">{x.kind==="announcement"?tr("اطّلعوا","Read"):tr("أُنجزت","Done")} {d}</span>
+        {c.late+c.missed>0&&<span className="pill p-no">{tr("متأخرة","Late")} {c.late+c.missed}</span>}</span>}
     </button></article>; })}
   </>;
 }
@@ -429,6 +450,22 @@ function Log({sent}){
   </div>;
 }
 
+/* ---------- 5. levels (super admin) ---------- */
+function Levels({me,onChange}){
+  const {tr,toast} = useT(); const [rows,setRows] = useState(null); const [q,setQ] = useState("");
+  const load = () => sb.rpc("fbt_level_list").then(({data,error})=>{ if(error) toast(errText(error),true); setRows(data||[]); });
+  useEffect(()=>{ load(); },[]);
+  const save = async (p,v) => { const {error}=await sb.rpc("fbt_set_level",{p_id:p.id,p_level:+v}); toast(error?errText(error):tr("تم الحفظ","Saved"),!!error); await load(); if(!error) onChange(p.id,+v); };
+  const ql = q.trim().toLowerCase();
+  return <div className="narrow"><div className="card">
+    <div><h1>{tr("مستويات الإدارة","Management levels")}</h1><div className="small muted">{tr("كل شخص يرسل المهام إلى من هم أدنى منه فقط، ولا يرى ما أرسله من هم أعلى منه لغيره. لا يُرسل أحد إلى نفس مستواه.","Each person sends only to people below them, not to their own level, and can't see what people above them sent to others.")}</div></div>
+    <input value={q} onChange={e=>setQ(e.target.value)} aria-label={tr("بحث","Search")} placeholder={tr("بحث بالاسم","Search by name")}/>
+    {!rows ? <div className="empty">…</div> : <div className="tw"><table><tbody>{rows.filter(p=>!ql||(p.full_name+" "+(p.email||"")).toLowerCase().includes(ql)).map(p=><tr key={p.id}>
+      <td><b>{p.full_name}</b>{p.id===me.id&&<span className="small muted"> {tr("(أنت)","(you)")}</span>}<div className="small muted" dir="ltr" style={{textAlign:"start"}}>{p.email}</div></td>
+      <td><select aria-label={tr("المستوى","Level")+" "+p.full_name} value={p.level} onChange={e=>save(p,e.target.value)}>{[5,4,3,2,0].map(l=><option key={l} value={l}>{tr(...LEVEL[l])}</option>)}</select></td></tr>)}</tbody></table></div>}
+  </div></div>;
+}
+
 /* ---------- app shell ---------- */
 function App(){
   const [lang,setLang] = useState(()=>{ try{ return localStorage.getItem("lang")||"ar"; }catch(e){ return "ar"; } });
@@ -438,7 +475,7 @@ function App(){
   const [from,setFrom] = useState(()=>addDays(-60)); const [to,setTo] = useState("");
   const [tab,setTab] = useState("mine"); const [sel,setSel] = useState(""); const [msg,setMsg] = useState(null); const [img,setImg] = useState(null);
   const toast = useCallback((text,bad)=>{ setMsg({text,bad,k:Date.now()}); clearTimeout(window.__t); window.__t=setTimeout(()=>setMsg(null),bad?6000:3500); },[]);
-  const sender = !!me && (me.is_super||["admin","supervisor"].includes(me.role));
+  const sender = !!me && me.level>0;
 
   useEffect(()=>{ document.documentElement.lang=lang; document.documentElement.dir=lang==="ar"?"rtl":"ltr"; try{ localStorage.setItem("lang",lang); }catch(e){} },[lang]);
   useEffect(()=>{ sb.auth.getSession().then(({data})=>setSession(data.session||null));
@@ -446,7 +483,7 @@ function App(){
   const known = React.useRef(null);                    // task ids already shown, to announce new ones while the page is open
   const uid = session ? session.user.id : "";
   useEffect(()=>{ setMe(null); setMine(null); known.current=null; if(!uid) return;
-    sb.from("profiles").select("*").eq("id",uid).maybeSingle().then(({data,error})=>{ if(error) setErr(errText(error)); else setMe(data||null); }); },[uid]);
+    Promise.all([sb.from("profiles").select("*").eq("id",uid).maybeSingle(), sb.rpc("fbt_level")]).then(([p,l])=>{ const e=p.error||l.error; if(e) setErr(errText(e)); else setMe(p.data?{...p.data,level:l.data||0}:null); }); },[uid]);
 
   const load = useCallback(async()=>{
     if (!me) return;
@@ -458,7 +495,7 @@ function App(){
       if (sender){
         const since = riyadh(from||addDays(-60),"00:00"), until = to ? riyadh(to,"23:59") : new Date(Date.now()+864e5).toISOString();
         const [ts,rs,pp] = await Promise.all([
-          fetchAll(()=>{ let q=sb.from("fb_tasks").select("*").gte("created_at",since).lte("created_at",until); if(!(me.is_super||me.role==="admin")) q=q.eq("created_by",me.id); return q.order("created_at",{ascending:false}).order("id"); }),
+          fetchAll(()=>{ let q=sb.from("fb_tasks").select("*").gte("created_at",since).lte("created_at",until); q = me.level>=3 ? q.lte("creator_level",me.level) : q.eq("created_by",me.id); return q.order("created_at",{ascending:false}).order("id"); }),
           fetchAll(()=>sb.from("fb_task_recipients").select("*").gte("sent_at",since).lte("sent_at",until).order("task_id").order("profile_id")),
           sb.rpc("fbt_people")]);
         if (pp.error) throw pp.error;
@@ -479,9 +516,9 @@ function App(){
 
   const todo = (mine||[]).filter(r=>!r.done_at&&!r.task.cancelled_at).length;
   useEffect(()=>{ document.title=(todo?`(${todo}) `:"")+"First Brand Tasks"; },[todo]);
-  const tabs = [["mine",tr("مهامي","My tasks"),todo],["new",tr("إرسال جديد","New")],["track",tr("المتابعة","Follow-up")],["log",tr("سجل الموظفين","Employee log")]];
+  const tabs = [["mine",tr("مهامي","My tasks"),todo],["new",tr("إرسال جديد","New")],["track",tr("المتابعة","Follow-up")],["log",tr("سجل الموظفين","Employee log")],me&&me.is_super&&["levels",tr("المستويات","Levels")]].filter(Boolean).filter(x=>sender||["mine","levels"].includes(x[0]));
   const go = k => { setSel(""); setTab(k); };
-  const active = sender ? tab : "mine";
+  const active = tabs.some(x=>x[0]===tab) ? tab : "mine";
 
   return <Ctx.Provider value={{tr,lang,toast,openFile}}>
     <header className="top"><div className="in">
@@ -491,7 +528,7 @@ function App(){
       <button type="button" className="lnk" onClick={()=>setLang(lang==="ar"?"en":"ar")}>{lang==="ar"?"EN":"ع"}</button>
       {session && <button type="button" className="lnk" onClick={()=>push.off().catch(()=>{}).then(()=>sb.auth.signOut())}>{tr("خروج","Sign out")}</button>}
     </div></header>
-    {sender && <nav className="tabs"><div className="in">{tabs.map(([k,l,n])=><button type="button" key={k} className={"tab"+(active===k?" on":"")} aria-current={active===k?"page":undefined} onClick={()=>go(k)}>{l}{n>0&&<span className="badge">{n}</span>}</button>)}</div></nav>}
+    {tabs.length>1 && me && <nav className="tabs"><div className="in">{tabs.map(([k,l,n])=><button type="button" key={k} className={"tab"+(active===k?" on":"")} aria-current={active===k?"page":undefined} onClick={()=>go(k)}>{l}{n>0&&<span className="badge">{n}</span>}</button>)}</div></nav>}
     <main className="wrap">
       {err && <div className="err">{/fb_task|fbt_/.test(err)?tr("شغّل ملف tasks.sql في Supabase أولًا. ","Run tasks.sql in Supabase first. "):""}{err}</div>}
       {session===null && <div className="card empty">{tr("سجّل الدخول من الصفحة الرئيسية أولًا.","Sign in from the home page first.")}<div><a href="./index.html">{tr("تسجيل الدخول","Sign in")}</a></div></div>}
@@ -503,6 +540,7 @@ function App(){
         {active==="new" && <Compose me={me} people={people} reload={load} goTrack={id=>{ setTab("track"); setSel(id); }}/>}
         {active==="track" && <Track me={me} sent={sent} sel={sel} setSel={setSel} reload={load}/>}
         {active==="log" && <Log sent={sent}/>}
+        {active==="levels" && <Levels me={me} onChange={(id,l)=>id===me.id?setMe({...me,level:l}):load()}/>}
       </>}
     </main>
     {img && <div className="modal" onClick={e=>e.target===e.currentTarget&&setImg(null)}><div className="box" style={{maxWidth:720}} role="dialog" aria-modal="true">
