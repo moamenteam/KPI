@@ -602,11 +602,10 @@ function App(){
   },[]);
   useEffect(()=>{ if((admin==="team"||admin==="accounts") && !D) reload(); },[admin,D,reload]);
 
-  // open tasks / announcements for the badge on the Tasks card (stays 0 until tasks.sql is run)
+  // open tasks + approvals waiting for me, for the badge on the Tasks card (stays 0 until tasks.sql is run)
   const [todo,setTodo]=useState(0);
   useEffect(()=>{ setTodo(0); if(!me) return;
-    sb.from("fb_task_recipients").select("task_id, task:fb_tasks!inner(id)",{count:"exact",head:true}).eq("profile_id",me.id).is("done_at",null).is("task.cancelled_at",null)
-      .then(r=>{ if(!r.error) setTodo(r.count||0); }); },[me&&me.id]);
+    sb.rpc("fbt_waiting").then(r=>{ if(!r.error) setTodo(r.data||0); }); },[me&&me.id]);
 
   const signIn=async()=>{ setBusy(true); setErr(""); const r=await sb.auth.signInWithPassword({email:f.email.trim(),password:f.pass}); setBusy(false); if(r.error) setErr(r.error.message); else setF({email:"",pass:""}); };
   const forgot=async()=>{ if(!f.email.trim()) return setErr(tr("اكتب بريدك الإلكتروني أولًا","Type your email first"));
