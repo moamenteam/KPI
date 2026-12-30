@@ -4,6 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>First Brand Tasks</title>
+<link rel="manifest" href="./app.webmanifest">
+<link rel="apple-touch-icon" href="./app-icon.png">
 <link rel="stylesheet" href="./theme.css?v=fb1">
 <script src="./theme.js?v=fb1"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
@@ -131,6 +133,42 @@ function saveCsv(name,rows){
   a.download = name; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),5000);
 }
 
+/* ---------- notifications on this device ---------- */
+const push = {
+  // on | off | denied | ios (iPhone needs Add to Home Screen first) | none
+  async state(){
+    if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) return /iPhone|iPad/.test(navigator.userAgent) ? "ios" : "none";
+    if (Notification.permission==="denied") return "denied";
+    const reg = await navigator.serviceWorker.getRegistration("./"); const s = reg && await reg.pushManager.getSubscription();
+    if (!s || Notification.permission!=="granted") return "off";
+    await push.save(s); return "on";                 // keeps a shared device linked to whoever is signed in now
+  },
+  async save(s){ const k=s.toJSON().keys; const {error}=await sb.rpc("fbt_push_save",{p_endpoint:s.endpoint,p_p256dh:k.p256dh,p_auth:k.auth}); if(error) throw error; },
+  async on(tr){
+    if (await Notification.requestPermission()!=="granted") return;
+    const {data:key,error} = await sb.rpc("fbt_push_key"); if(error) throw error;
+    if (!key) throw new Error(tr("الإشعارات لم تُجهَّز بعد، جرّب بعد دقائق","Notifications aren't set up yet. Try again in a few minutes"));
+    await navigator.serviceWorker.register("./sw.js"); const reg = await navigator.serviceWorker.ready;
+    const raw = Uint8Array.from(atob(key.replace(/-/g,"+").replace(/_/g,"/")),c=>c.charCodeAt(0));
+    await push.save(await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:raw}));
+  },
+  async off(){ const reg = "serviceWorker" in navigator && await navigator.serviceWorker.getRegistration("./"); const s = reg && reg.pushManager && await reg.pushManager.getSubscription();
+    if (s){ await sb.rpc("fbt_push_remove",{p_endpoint:s.endpoint}); await s.unsubscribe(); } }
+};
+function PushCard(){
+  const {tr,toast} = useT(); const [st,setSt] = useState(""); const [busy,setBusy] = useState(false);
+  const look = () => push.state().then(setSt,()=>setSt("off"));
+  useEffect(()=>{ look(); },[]);
+  const run = async on => { setBusy(true); try{ await (on?push.on(tr):push.off()); }catch(e){ toast(errText(e),true); } await look(); setBusy(false); };
+  if (!st || st==="none") return null;
+  if (st==="on") return <div className="small muted">🔔 {tr("الإشعارات مفعّلة على هذا الجهاز","Notifications are on for this device")} · <button type="button" className="lnkbtn" disabled={busy} onClick={()=>run(false)}>{tr("إيقاف","Turn off")}</button></div>;
+  return <div className="card row between" style={{display:"flex"}}><div style={{flex:"1 1 220px"}}><b>🔔 {tr("فعّل الإشعارات على هذا الجهاز","Get notified on this device")}</b>
+    <div className="small muted">{st==="ios" ? tr("على الآيفون: اضغط زر المشاركة ثم «إضافة إلى الشاشة الرئيسية»، وافتح التطبيق من هناك لتفعيل الإشعارات.","On iPhone: tap Share, then Add to Home Screen, and open it from there to turn notifications on.")
+      : st==="denied" ? tr("الإشعارات محظورة لهذا الموقع. اسمح بها من إعدادات المتصفح.","Notifications are blocked for this site. Allow them in the browser settings.")
+      : tr("تصلك المهام والتعميمات الجديدة حتى والموقع مغلق.","New tasks and announcements reach you even when the site is closed.")}</div></div>
+    {st==="off" && <button type="button" className="btn" disabled={busy} onClick={()=>run(true)}>{busy?"…":tr("تفعيل","Turn on")}</button>}</div>;
+}
+
 /* ---------- small pieces ---------- */
 function Seg({value,onChange,options,label}){
   return <div className="seg" role="group" aria-label={label}>{options.map(([k,l])=>
@@ -175,6 +213,9 @@ function TaskCard({r,me,reload,preview}){
   const ann = t.kind==="announcement", res = resultOf(r,t), waiting = !r.done_at && !t.cancelled_at;
   const toggle = async () => { if(preview) return; setOpen(!open);
     if (!open && !r.seen_at){ const {error}=await sb.rpc("fbt_seen",{p_task:t.id}); if(!error) reload(); } };
+  // opened from an e-mail or a notification: tasks.html#<task id>
+  useEffect(()=>{ if(preview) return; const jump=()=>{ if(location.hash!=="#"+t.id) return; setOpen(true); const el=document.getElementById(t.id); if(el) el.scrollIntoView({block:"center"}); if(!r.seen_at) sb.rpc("fbt_seen",{p_task:t.id}).then(reload); };
+    jump(); window.addEventListener("hashchange",jump); return ()=>window.removeEventListener("hashchange",jump); },[t.id]);
   const finish = async () => {
     setBusy(true);
     try{
@@ -184,7 +225,7 @@ function TaskCard({r,me,reload,preview}){
     }catch(e){ toast(errText(e),true); }
     setBusy(false); reload();
   };
-  return <article className={"card item"+(t.urgent&&waiting?" urgent":"")}>
+  return <article id={preview?undefined:t.id} className={"card item"+(t.urgent&&waiting?" urgent":"")}>
     <button type="button" className="hd" aria-expanded={open} onClick={toggle}>
       <span style={{minWidth:0}}>
         <b>{!r.seen_at&&!r.done_at&&<i className="dot" title={tr("جديد","New")}/>}{t.title}</b>
@@ -222,6 +263,7 @@ function Mine({me,mine,reload}){
   const done = live.filter(r=>r.done_at).sort((a,b)=>b.done_at.localeCompare(a.done_at));
   const list = v==="open"?open:done;
   return <div className="narrow">
+    <PushCard/>
     <div><Seg value={v} onChange={setV} label={tr("عرض","View")} options={[["open",tr("المطلوب","To do")+` (${open.length})`],["done",tr("المنجز","Completed")+` (${done.length})`]]}/></div>
     {!list.length && <div className="card empty">{v==="open"?tr("لا يوجد شيء مطلوب منك الآن","Nothing waiting for you right now"):tr("لم تنجز أي مهمة بعد","No completed tasks yet")}</div>}
     {list.map(r=><TaskCard key={r.task_id} r={r} me={me} reload={reload}/>)}
@@ -248,7 +290,7 @@ function Compose({me,people,reload,goTrack}){
     try{
       const attachments = await uploadAll(files,me.id,f.id);
       const {data,error} = await sb.rpc("fbt_publish",{p:{id:f.id,kind:f.kind,title:f.title,body:f.body,urgent:f.urgent,audience:f.audience,
-        targets:f.audience==="branches"?f.branches:f.audience==="people"?f.people:[],per_branch:f.per_branch,proof:f.proof,due_at:due,attachments}});
+        targets:f.audience==="branches"?f.branches:f.audience==="people"?f.people:[],per_branch:f.per_branch,proof:f.proof,due_at:due,attachments,site:new URL("./",location.href).href}});
       if (error) throw error;
       toast(tr("نُشر إلى "+arN(data,"موظف","موظفين"),`Published to ${data} employee${data===1?"":"s"}`)); const id=f.id; await reload(); goTrack(id); return;
     }catch(e){ toast(errText(e),true); }
@@ -265,6 +307,7 @@ function Compose({me,people,reload,goTrack}){
         <div className="row between"><h2>{tr("ستصل إلى "+arN(to.length,"موظف","موظفين"),`Goes to ${to.length} employee${to.length===1?"":"s"}`)}</h2>
           <button type="button" className="lnkbtn" onClick={()=>setNames(!names)}>{names?tr("إخفاء الأسماء","Hide names"):tr("عرض الأسماء","Show names")}</button></div>
         {names && <div className="small">{to.map(p=>p.full_name+(p.branch_name?` (${p.branch_name})`:"")).join(tr("، ",", "))}</div>}
+        <div className="small muted">{tr("يصلهم بريد إلكتروني وإشعار على الأجهزة المفعّلة خلال دقيقة تقريبًا","They get an email, plus a notification on devices that turned it on, within about a minute")}{due?tr("، وتذكير قبل الموعد لمن لم ينجز.",", and a reminder before the deadline if they haven't finished."):"."}</div>
         {noAcc.length>0 && <div className="warn">{tr("بدون حساب، ولن تصلهم: ","No account yet, so it won't reach: ")}{noAcc.map(p=>p.full_name).join(tr("، ",", "))}</div>}
         <div className="row"><button type="button" className="btn" disabled={busy} onClick={publish}>{busy?tr("جارٍ النشر…","Publishing…"):tr("نشر الآن","Publish now")}</button>
           <button type="button" className="btn sec" disabled={busy} onClick={()=>setStep("edit")}>{tr("رجوع للتعديل","Back to edit")}</button></div>
@@ -335,7 +378,7 @@ function Track({me,sent,sel,setSel,reload}){
             {!t.cancelled_at&&<button type="button" className="btn sec sm" onClick={()=>setAsk(true)}>{ann?tr("إلغاء التعميم","Cancel announcement"):tr("إلغاء المهمة","Cancel task")}</button>}</div></div>
         <div className="tw"><table><thead><tr><th>{tr("الموظف","Employee")}</th><th>{tr("النتيجة","Result")}</th><th>{tr("فتحها","Opened")}</th><th>{ann?tr("اطّلع","Read"):tr("أُنجزت","Completed")}</th>{!ann&&<th>{tr("الملاحظة والملفات","Note and files")}</th>}</tr></thead>
           <tbody>{list.map(r=><tr key={r.profile_id}><td><b>{r.full_name}</b><div className="small muted">{r.branch_name||"—"}</div></td><td><Res v={resultOf(r,t)}/></td>
-            <td className="nw small">{r.seen_at?fmt(r.seen_at,lang):tr("لم يفتحها","Not opened")}</td>
+            <td className="nw small">{r.seen_at?fmt(r.seen_at,lang):tr("لم يفتحها","Not opened")}{r.mailed_at?<div className="muted">✉ {tr("وصله البريد","Emailed")}</div>:r.mail_error?<div style={{color:"var(--bad)"}} title={r.mail_error}>✉ {r.mail_error==="no email address"?tr("لا يوجد بريد","No email address"):tr("فشل البريد","Email failed")}</div>:null}</td>
             <td className="nw small">{fmt(r.done_at,lang)}{r.done_at&&r.done_by!==r.profile_id&&<div className="muted">{tr("بواسطة ","by ")}{r.done_by_name}</div>}</td>
             {!ann&&<td className="small" style={{minWidth:160}}>{r.done_by===r.profile_id&&<>{r.note&&<div className="pre" dir="auto">{r.note}</div>}<Files list={r.files}/></>}</td>}</tr>)}
           {!list.length&&<tr><td colSpan="5" className="empty">{tr("لا أحد","No one")}</td></tr>}</tbody></table></div>
@@ -400,15 +443,18 @@ function App(){
   useEffect(()=>{ document.documentElement.lang=lang; document.documentElement.dir=lang==="ar"?"rtl":"ltr"; try{ localStorage.setItem("lang",lang); }catch(e){} },[lang]);
   useEffect(()=>{ sb.auth.getSession().then(({data})=>setSession(data.session||null));
     const {data:s}=sb.auth.onAuthStateChange((_e,x)=>setSession(x)); return ()=>s.subscription.unsubscribe(); },[]);
+  const known = React.useRef(null);                    // task ids already shown, to announce new ones while the page is open
   const uid = session ? session.user.id : "";
-  useEffect(()=>{ setMe(null); setMine(null); if(!uid) return;
+  useEffect(()=>{ setMe(null); setMine(null); known.current=null; if(!uid) return;
     sb.from("profiles").select("*").eq("id",uid).maybeSingle().then(({data,error})=>{ if(error) setErr(errText(error)); else setMe(data||null); }); },[uid]);
 
   const load = useCallback(async()=>{
     if (!me) return;
     try{
       const a = await fetchAll(()=>sb.from("fb_task_recipients").select("*, task:fb_tasks(*)").eq("profile_id",me.id).order("sent_at",{ascending:false}).order("task_id"));
-      setMine(a.filter(r=>r.task));
+      const got = a.filter(r=>r.task), fresh = known.current && got.filter(r=>!known.current.has(r.task_id)&&!r.done_at);
+      known.current = new Set(got.map(r=>r.task_id)); setMine(got);
+      if (fresh && fresh.length) toast(tr("وصلك جديد: ","New for you: ")+fresh[0].task.title);      // theme.js also plays its ding
       if (sender){
         const since = riyadh(from||addDays(-60),"00:00"), until = to ? riyadh(to,"23:59") : new Date(Date.now()+864e5).toISOString();
         const [ts,rs,pp] = await Promise.all([
@@ -421,7 +467,7 @@ function App(){
       }
       setErr("");
     }catch(e){ setErr(errText(e)); setMine(m=>m||[]); }
-  },[me,sender,from,to]);
+  },[me,sender,from,to,toast,tr]);
   useEffect(()=>{ load(); const id=setInterval(load,60000); return ()=>clearInterval(id); },[load]);
 
   const openFile = useCallback(async f=>{
@@ -443,7 +489,7 @@ function App(){
       {me && <span className="small">{me.full_name}</span>}
       <a href="./index.html">{tr("الرئيسية","Home")}</a>
       <button type="button" className="lnk" onClick={()=>setLang(lang==="ar"?"en":"ar")}>{lang==="ar"?"EN":"ع"}</button>
-      {session && <button type="button" className="lnk" onClick={()=>sb.auth.signOut()}>{tr("خروج","Sign out")}</button>}
+      {session && <button type="button" className="lnk" onClick={()=>push.off().catch(()=>{}).then(()=>sb.auth.signOut())}>{tr("خروج","Sign out")}</button>}
     </div></header>
     {sender && <nav className="tabs"><div className="in">{tabs.map(([k,l,n])=><button type="button" key={k} className={"tab"+(active===k?" on":"")} aria-current={active===k?"page":undefined} onClick={()=>go(k)}>{l}{n>0&&<span className="badge">{n}</span>}</button>)}</div></nav>}
     <main className="wrap">
