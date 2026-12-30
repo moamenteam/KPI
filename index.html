@@ -444,17 +444,25 @@ function mkTabs(p){
   return pg.includes("mk_set") ? base.filter(k=>pg.includes("mk_"+k)) : base;
 }
 
+/* Tasks tabs — same keys as tasks.html ("tk_set" = chosen, "tk_<tab>" = shown). Approvals comes with levels 1 and 2. */
+const TK_TABS = ["mine","new","track","log"];
+const tkName = (tr,k) => ({mine:tr("مهامي (يستلم المهام)","My tasks (receives tasks)"), new:tr("إرسال جديد","New"), track:tr("المتابعة","Follow-up"), log:tr("سجل الموظفين","Employee log")}[k]||k);
+const TK_LEVELS = tr => [[5,tr("المستوى 1 · الأعلى","Level 1 · top")],[4,tr("المستوى 2 · الأدمن","Level 2 · admin")],[3,tr("المستوى 3","Level 3")],[2,tr("المستوى 4 · بقية الإدارة","Level 4 · others in management")],[0,tr("موظف","Employee")]];
+const tkTabs = p => !p ? [] : p.is_super || !(p.pages||[]).includes("tk_set") ? TK_TABS : TK_TABS.filter(k=>p.pages.includes("tk_"+k));
+
 const KPI_TABS = [["dash","لوحة المتابعة","Dashboard"],["visits","نموذج الزيارة","Visit form"],["visitReports","تقارير الزيارات","Visit reports"],["data","البيانات","Data"],["dataImport","استيراد تقرير جُلَب","Import Juleb report"]];
 
 function Access({tr,me,D,toast}){
   const {branches,pharmacists}=D;
   const [profiles,setProfiles]=useState([]);
   const [roles,setRoles]=useState({});
+  const [levels,setLevels]=useState(null);   // Tasks levels per account; null = tasks.sql not run
   const [open,setOpen]=useState("");
   const [q,setQ]=useState("");
   const load=useCallback(async()=>{
     const [pr,ro]=await Promise.all([sb.from("profiles").select("*").order("full_name"), sb.from("hr_roles").select("*")]);
     setProfiles(pr.data||[]); const m={}; (ro.data||[]).forEach(r=>m[r.profile_id]=r); setRoles(m);
+    const lv=await sb.rpc("fbt_level_list"); if(!lv.error){ const l={}; (lv.data||[]).forEach(x=>l[x.id]=x.level); setLevels(l); }
   },[]);
   useEffect(()=>{ load(); },[load]);
 
@@ -481,6 +489,10 @@ function Access({tr,me,D,toast}){
   const setMkTab=(p,k,v)=>{ const eff=new Set(mkTabs(p)); v?eff.add(k):eff.delete(k);
     const cur=(p.pages||[]).filter(x=>!x.startsWith("mk_"));
     upd(p.id,{pages:[...cur,"mk_set",...[...eff].map(x=>"mk_"+x)]}); };
+
+  const setTkTab=(p,k,v)=>{ const eff=new Set(tkTabs(p)); v?eff.add(k):eff.delete(k);
+    upd(p.id,{pages:[...(p.pages||[]).filter(x=>!x.startsWith("tk_")),"tk_set",...[...eff].map(x=>"tk_"+x)]}); };
+  const setLevel=async(id,l)=>{ const {error}=await sb.rpc("fbt_set_level",{p_id:id,p_level:+l}); toast(error?error.message:tr("تم الحفظ","Saved"),!!error); load(); };
 
   const list=profiles.filter(p=>!q || (p.full_name||"").toLowerCase().includes(q.toLowerCase()) || (p.email||"").toLowerCase().includes(q.toLowerCase()));
   const cb={width:18,height:18};
@@ -569,6 +581,22 @@ function Access({tr,me,D,toast}){
             </div>
             <div className="small muted" style={{marginTop:6}}>{tr("«دخول نظام التسويق» يفتح قوائم العملاء وأرقام جوالاتهم، ثم اختر التبويبات التي تظهر له. «الأدوية المزمنة» للمشرف والإدارة فقط. مدير النظام يرى كل التبويبات دائمًا.","\"Marketing access\" opens customer lists and phone numbers; then pick which tabs they see. \"Chronic medicines\" is for supervisors and management only. Super admins always see every tab.")}</div>
           </div>
+
+          <div style={{borderTop:"1px solid var(--line)",paddingTop:12}}>
+            <b>{tr("المهام والتعميمات","Tasks")}</b>
+            {!levels ? <div className="small muted" style={{marginTop:6}}>{tr("شغّل ملف tasks.sql في Supabase أولًا.","Run tasks.sql in Supabase first.")}</div> : <>
+            <div className="row" style={{marginTop:8}}>
+              <label className="f" style={{maxWidth:300}}>{tr("مستواه في إرسال المهام","Level for sending tasks")}
+                <select value={levels[p.id]??0} disabled={!p.active} onChange={e=>setLevel(p.id,e.target.value)}>{TK_LEVELS(tr).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
+            </div>
+            <div className="row" style={{gap:14,marginTop:8}}>
+              {TK_TABS.map(k=>{ const low=k!=="mine"&&!(levels[p.id]>0), off=!!p.is_super||low;
+                return <label key={k} className="check small" style={{opacity:low?.5:1}}>
+                  <input type="checkbox" style={cb} checked={!low&&tkTabs(p).includes(k)} disabled={off} onChange={e=>setTkTab(p,k,e.target.checked)}/>{tkName(tr,k)}</label>; })}
+              <label className="check small" style={{opacity:levels[p.id]>=4?1:.5}}><input type="checkbox" style={cb} checked={levels[p.id]>=4} disabled readOnly/>{tr("الموافقات (تلقائي)","Approvals (automatic)")}</label>
+            </div>
+            <div className="small muted" style={{marginTop:6}}>{tr("التبويبات الثلاثة للإرسال والمتابعة تحتاج مستوى إدارة، اختره أولًا. «الموافقات» تظهر تلقائيًا للمستويين 1 و2. إلغاء «مهامي» يعني أن الموظف لا يستلم مهام أو تعميمات جديدة. مدير النظام يرى كل التبويبات دائمًا.","New, Follow-up and Employee log need a management level, so choose it first. Approvals shows automatically for levels 1 and 2. Turning off \"My tasks\" means the person gets no new tasks or announcements. Super admins always see every tab.")}</div></>}
+          </div>
         </div>}
       </div>; })}
   </div>;
@@ -603,9 +631,10 @@ function App(){
   useEffect(()=>{ if((admin==="team"||admin==="accounts") && !D) reload(); },[admin,D,reload]);
 
   // open tasks + approvals waiting for me, for the badge on the Tasks card (stays 0 until tasks.sql is run)
-  const [todo,setTodo]=useState(0);
+  const [todo,setTodo]=useState(0); const [tkApprover,setTkApprover]=useState(false);
   useEffect(()=>{ setTodo(0); if(!me) return;
-    sb.rpc("fbt_waiting").then(r=>{ if(!r.error) setTodo(r.data||0); }); },[me&&me.id]);
+    sb.rpc("fbt_waiting").then(r=>{ if(!r.error) setTodo(r.data||0); });
+    sb.rpc("fbt_level").then(r=>setTkApprover(!r.error&&r.data>=4)); },[me&&me.id]);
 
   const signIn=async()=>{ setBusy(true); setErr(""); const r=await sb.auth.signInWithPassword({email:f.email.trim(),password:f.pass}); setBusy(false); if(r.error) setErr(r.error.message); else setF({email:"",pass:""}); };
   const forgot=async()=>{ if(!f.email.trim()) return setErr(tr("اكتب بريدك الإلكتروني أولًا","Type your email first"));
@@ -648,7 +677,7 @@ function App(){
       <div className="apps">
         <Card href="./kpi.html" ic="KPI" title={tr("مؤشرات الأداء","KPI")} sub={tr("نتائج الفروع والصيادلة، الأهداف، وتقارير الزيارات","Branch and pharmacist scores, targets and visit reports")}/>
         <Card href="./hr.html" ic="HR" title={tr("الموارد البشرية","HR")} sub={tr("الإجازات، الطلبات الإدارية، والرواتب","Leave, service requests and salaries")}/>
-        <Card href="./tasks.html" ic="✓" title={tr("المهام والتعميمات","Tasks")} sub={tr("المهام المطلوبة منك وتعميمات الإدارة","Your tasks and management announcements")} tag={todo>0?tr(todo+" مطلوب",todo+" to do"):""}/>
+        {(!session || !me || tkTabs(me).length>0 || tkApprover) && <Card href="./tasks.html" ic="✓" title={tr("المهام والتعميمات","Tasks")} sub={tr("المهام المطلوبة منك وتعميمات الإدارة","Your tasks and management announcements")} tag={todo>0?tr(todo+" مطلوب",todo+" to do"):""}/>}
         {(!session || canMarketing) && <Card href="./marketing.html" ic="MK" title={tr("التسويق","Marketing")} sub={tr("إعادة الصرف، كوبونات العملاء، وعروض مستلزمات الأطفال","Refills, customer coupons and infant bulk offers")}/>}
         {isSuper && <Card ic="⚙" title={tr("الإدارة","Admin")} sub={tr("الفروع والفريق، الحسابات والصلاحيات","Branches and team, accounts and permissions")} on={!!admin} onClick={()=>setAdmin(admin?"":"team")}/>}
       </div>
