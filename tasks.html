@@ -63,6 +63,7 @@ input[type=checkbox]{width:18px;height:18px;flex:none;margin:0}
 .steps3 li+li::before{content:"";position:absolute;top:10px;inset-inline-start:-50%;width:100%;height:2px;background:#E4DEF5}
 .steps3 i{width:22px;height:22px;border-radius:50%;background:#fff;border:2px solid #E4DEF5;display:grid;place-items:center;font-style:normal;font-size:12px;color:#fff;position:relative;z-index:1}
 .steps3 b{font-weight:500} .steps3 .yes b{color:var(--ink);font-weight:600} .steps3 .yes i{background:var(--teal);border-color:var(--teal)} .steps3 li.yes+li.yes::before{background:var(--teal)}
+.steps3 .no i{background:var(--bad);border-color:var(--bad)} .steps3 .no b{color:var(--bad);font-weight:600} .steps3 .now i{border-color:#F2A93B;box-shadow:0 0 0 4px #FFF1D9} .steps3 .now b{color:var(--ink);font-weight:600}
 .steps3 .yes:last-child i{background:var(--good);border-color:var(--good)}
 .tw{overflow-x:auto} table{border-collapse:collapse;width:100%;font-size:14px}
 th,td{padding:9px 8px;border-bottom:1px solid var(--line);text-align:start;vertical-align:top} th{white-space:nowrap}
@@ -184,6 +185,18 @@ function Steps({r,t}){
   return <ol className="steps3">{st.map(([k,at])=><li key={k} className={at?"yes":""}>
     <i aria-hidden="true">{at?"✓":""}</i><b>{k==="done"&&ann?tr("اطّلع","Read"):tr(...STAGE[k])}</b><span>{at?fmt(at,lang):"—"}</span></li>)}</ol>;
 }
+/* approval path before release: sender → admin → top. Employees see nothing until the last approval */
+function Path({t,approvers}){
+  const {tr,lang} = useT(), done = t.approvals||[], by = l => done.find(a=>a.level===l), name = l => (approvers.find(a=>a.level===l)||{}).names;
+  const mid = [4,5].filter(l=>by(l)||t.status==="pending"&&name(l));
+  const li = (k,cls,b,span,mark) => <li key={k} className={cls}><i aria-hidden="true">{mark}</i><b><bdi>{b}</bdi></b><span>{span}</span></li>;
+  return <ol className="steps3" style={{gridTemplateColumns:`repeat(${mid.length+2},minmax(76px,1fr))`,maxWidth:560}}>
+    {li("s","yes",t.created_by_name,t.created_at?fmt(t.created_at,lang):tr("المرسل","Sender"),"✓")}
+    {mid.map(l=>{ const a=by(l); return li(l,a?(a.approved?"yes":"no"):t.approval_level===l?"now":"",a?a.by_name:name(l),a?(a.approved?tr("وافق ","Approved "):tr("أعادها ","Returned "))+fmt(a.at,lang):t.approval_level===l?tr("بانتظار موافقته","Waiting for approval"):tr("بعد ذلك","Next"),a?(a.approved?"✓":"✕"):""); })}
+    {li("r",t.status==="released"?"yes":"",tr("أُرسلت للموظفين","Released"),t.released_at?fmt(t.released_at,lang):"—",t.status==="released"?"✓":"")}
+  </ol>;
+}
+const needsApproval = (me,approvers) => me.level<4 ? approvers : [];
 const LEVEL = {5:["المستوى 1 · الأعلى","Level 1 · top"],4:["المستوى 2 · الأدمن","Level 2 · admin"],3:["المستوى 3","Level 3"],2:["المستوى 4 · بقية الإدارة","Level 4 · others in management"],0:["موظف","Employee"]};
 
 /* ---------- small pieces ---------- */
@@ -213,7 +226,8 @@ function FilePick({files,setFiles,label,disabled}){
   </div>;
 }
 function audienceText(t,tr){
-  return t.audience==="all" ? tr("جميع الموظفين","All employees") : t.audience==="branches" ? (t.target_names||[]).join(tr("، ",", ")) : tr("موظفون محددون","Selected employees");
+  const n = t.target_names||[], list = n.slice(0,6).join(tr("، ",", "))+(n.length>6?tr(` و${n.length-6} آخرون`,` and ${n.length-6} more`):"");
+  return t.audience==="all" ? tr("جميع الموظفين","All employees") : list || tr("موظفون محددون","Selected employees");
 }
 function dueLabel(t,tr){
   if (!t.due_at) return "";
@@ -246,7 +260,7 @@ function TaskCard({r,me,reload,preview}){
     <button type="button" className="hd" aria-expanded={open} onClick={toggle}>
       <span style={{minWidth:0}}>
         <b>{!r.seen_at&&!r.done_at&&<i className="dot" title={tr("جديد","New")}/>}{t.title}</b>
-        <span className="small muted">{ann?tr("تعميم","Announcement"):tr("مهمة","Task")} · <bdi>{t.created_by_name}</bdi> · {fmt(t.created_at,lang)}</span>
+        <span className="small muted">{ann?tr("تعميم","Announcement"):tr("مهمة","Task")} · <bdi>{t.created_by_name}</bdi> · {fmt(r.sent_at||t.created_at,lang)}</span>
       </span>
       <span className="side">
         {t.cancelled_at ? <span className="pill p-off">{tr("ملغاة","Cancelled")}</span> : r.done_at ? <Res v={res}/> :
@@ -290,10 +304,17 @@ function Mine({me,mine,reload}){
 }
 
 /* ---------- 2. new: write → preview → publish ---------- */
-const blank = () => ({id:crypto.randomUUID(),kind:"task",title:"",body:"",urgent:false,audience:"all",branches:[],people:[],per_branch:false,proof:"none",hasDue:true,date:addDays(3),time:"22:00"});
-function Compose({me,people,reload,goTrack}){
+const blank = () => ({id:crypto.randomUUID(),kind:"task",title:"",body:"",urgent:false,audience:"all",branches:[],people:[],per_branch:false,proof:"none",keep:[],hasDue:true,date:addDays(3),time:"22:00"});
+function Compose({me,people,approvers,draft,reload,goTrack}){
   const {tr,toast} = useT();
-  const [f,setF] = useState(blank); const [files,setFiles] = useState([]); const [step,setStep] = useState("edit");
+  const [f,setF] = useState(()=>{ const b=blank(); if(!draft) return b;      // a returned task, opened again to fix and resend
+    const ok = draft.due_at && Date.parse(draft.due_at)>Date.now();
+    return {...b,kind:draft.kind,title:draft.title,body:draft.body,urgent:draft.urgent,audience:draft.audience,per_branch:draft.per_branch,proof:draft.proof,hasDue:!!draft.due_at,keep:draft.attachments||[],
+      branches:draft.audience==="branches"?draft.targets:[],people:draft.audience==="people"?draft.targets:[],
+      ...(ok?{date:dayOf(draft.due_at),time:new Date(draft.due_at).toLocaleTimeString("en-GB",{timeZone:TZ,hour:"2-digit",minute:"2-digit"})}:{})}; });
+  const need = needsApproval(me,approvers), who = need.map(a=>a.names).join(tr(" ثم "," then "));
+  const back = draft && (draft.approvals||[]).find(a=>!a.approved);
+  const [files,setFiles] = useState([]); const [step,setStep] = useState("edit");
   const [q,setQ] = useState(""); const [busy,setBusy] = useState(false); const [names,setNames] = useState(false);
   const set = p => setF(x=>({...x,...p}));
   const branches = useMemo(()=>[...new Map(people.filter(p=>p.branch_id).map(p=>[p.branch_id,p.branch_name||"—"]))],[people]);
@@ -307,18 +328,18 @@ function Compose({me,people,reload,goTrack}){
   const publish = async () => {
     setBusy(true);
     try{
-      const attachments = await uploadAll(files,me.id,f.id);
+      const attachments = [...f.keep,...await uploadAll(files,me.id,f.id)];
       const {data,error} = await sb.rpc("fbt_publish",{p:{id:f.id,kind:f.kind,title:f.title,body:f.body,urgent:f.urgent,audience:f.audience,
         targets:f.audience==="branches"?f.branches:f.audience==="people"?f.people:[],per_branch:f.per_branch,proof:f.proof,due_at:due,attachments,site:new URL("./",location.href).href}});
       if (error) throw error;
-      toast(tr("نُشر إلى "+arN(data,"موظف","موظفين"),`Published to ${data} employee${data===1?"":"s"}`)); const id=f.id; await reload(); goTrack(id); return;
+      toast(need.length ? tr("أُرسلت للموافقة: ","Sent for approval: ")+who : tr("نُشر إلى "+arN(data,"موظف","موظفين"),`Published to ${data} employee${data===1?"":"s"}`)); const id=f.id; await reload(); goTrack(id); return;
     }catch(e){ toast(errText(e),true); }
     setBusy(false);
   };
 
   if (step==="preview"){
     const sample = {task:{...f,title:f.title.trim(),body:f.body.trim(),per_branch:task&&f.audience==="branches"&&f.per_branch,proof:task?f.proof:"none",due_at:due,created_at:new Date().toISOString(),created_by_name:me.full_name,
-      attachments:files.map(x=>({name:x.name,local:x}))},seen_at:null,done_at:null};
+      attachments:[...f.keep,...files.map(x=>({name:x.name,local:x}))]},seen_at:null,done_at:null};
     return <div className="narrow">
       <div><h1>{tr("معاينة قبل النشر","Preview before publishing")}</h1><div className="muted small">{tr("لم يُرسل شيء بعد. هكذا ستظهر للموظف.","Nothing has been sent yet. This is how employees will see it.")}</div></div>
       <TaskCard r={sample} me={me} preview/>
@@ -326,17 +347,19 @@ function Compose({me,people,reload,goTrack}){
         <div className="row between"><h2>{tr("ستصل إلى "+arN(to.length,"موظف","موظفين"),`Goes to ${to.length} employee${to.length===1?"":"s"}`)}</h2>
           <button type="button" className="lnkbtn" onClick={()=>setNames(!names)}>{names?tr("إخفاء الأسماء","Hide names"):tr("عرض الأسماء","Show names")}</button></div>
         {names && <div className="small">{to.map(p=>p.full_name+(p.branch_name?` (${p.branch_name})`:"")).join(tr("، ",", "))}</div>}
-        <div className="small muted">{tr("يصلهم بريد إلكتروني وإشعار على الأجهزة المفعّلة خلال دقيقة تقريبًا","They get an email, plus a notification on devices that turned it on, within about a minute")}{due?tr("، وتذكير قبل الموعد لمن لم ينجز.",", and a reminder before the deadline if they haven't finished."):"."}</div>
+        {need.length>0 && <div className="warn"><b>{tr("تحتاج موافقة قبل أن تصل للموظفين: ","Needs approval before employees get it: ")}</b><bdi>{who}</bdi></div>}
+        <div className="small muted">{need.length?tr("بعد الموافقة: ","After approval: "):""}{tr("يصلهم بريد إلكتروني وإشعار على الأجهزة المفعّلة خلال دقيقة تقريبًا","They get an email, plus a notification on devices that turned it on, within about a minute")}{due?tr("، وتذكير قبل الموعد لمن لم ينجز.",", and a reminder before the deadline if they haven't finished."):"."}</div>
         {noAcc.length>0 && <div className="warn">{tr("بدون حساب، ولن تصلهم: ","No account yet, so it won't reach: ")}{noAcc.map(p=>p.full_name).join(tr("، ",", "))}</div>}
-        <div className="row"><button type="button" className="btn" disabled={busy} onClick={publish}>{busy?tr("جارٍ النشر…","Publishing…"):tr("نشر الآن","Publish now")}</button>
+        <div className="row"><button type="button" className="btn" disabled={busy} onClick={publish}>{busy?tr("جارٍ الإرسال…","Sending…"):need.length?tr("إرسال للموافقة","Send for approval"):tr("نشر الآن","Publish now")}</button>
           <button type="button" className="btn sec" disabled={busy} onClick={()=>setStep("edit")}>{tr("رجوع للتعديل","Back to edit")}</button></div>
       </div></div>;
   }
   const ql = q.trim().toLowerCase();
-  return <div className="narrow"><div className="card">
+  return <div className="narrow">{back && <div className="err"><b><bdi>{back.by_name}</bdi>{tr(" أعادها: "," returned it: ")}</b>{back.note}</div>}<div className="card">
     <Seg value={f.kind} onChange={k=>set({kind:k})} label={tr("النوع","Type")} options={[["task",tr("مهمة","Task")],["announcement",tr("تعميم","Announcement")]]}/>
     <label className="fld">{tr("العنوان","Title")}<input maxLength={140} value={f.title} onChange={e=>set({title:e.target.value})} placeholder={task?tr("مثال: جرد الأصناف قريبة الانتهاء","e.g. Count near-expiry items"):tr("مثال: مواعيد العمل في الإجازة","e.g. Holiday working hours")}/></label>
     <label className="fld">{tr("التفاصيل","Details")}<textarea maxLength={5000} value={f.body} onChange={e=>set({body:e.target.value})}/></label>
+    {f.keep.length>0 && <div className="row">{f.keep.map((x,i)=><span key={x.path} className="file" style={{cursor:"default"}}><span dir="auto">{x.name}</span><button type="button" aria-label={tr("إزالة","Remove")} onClick={()=>set({keep:f.keep.filter((_,j)=>j!==i)})}>×</button></span>)}</div>}
     <FilePick files={files} setFiles={setFiles} label={tr("أرفق ملفًا للموظفين","Attach a file for employees")}/>
   </div>
   <div className="card">
@@ -368,7 +391,27 @@ function Progress({c,n,seen}){
   const v = {...c,seen}, w = k => ({width:(n?v[k]/n*100:0)+"%"});
   return <div className="prog" aria-hidden="true"><i style={{...w("ontime"),background:"var(--good)"}}/><i style={{...w("done"),background:"var(--good)"}}/><i style={{...w("late"),background:"#F2A93B"}}/><i style={{...w("seen"),background:"#C9BFFC"}}/></div>;
 }
-function Track({me,sent,sel,setSel,reload}){
+function Approvals({me,list,approvers,reload}){
+  const {tr,lang,toast} = useT(); const [notes,setNotes] = useState({}); const [busy,setBusy] = useState("");
+  const decide = async (t,ok) => { setBusy(t.id); const {data,error} = await sb.rpc("fbt_decide",{p_task:t.id,p_ok:ok,p_note:notes[t.id]||null}); setBusy("");
+    toast(error?errText(error):data==="returned"?tr("أُعيدت إلى المرسل","Returned to the sender"):data==="released"?tr("تمت الموافقة وأُرسلت للموظفين","Approved and released to employees"):tr("تمت موافقتك، وانتقلت إلى المستوى الأعلى","Approved, now with the next level"),!!error); reload(); };
+  return <div className="narrow">
+    {!list.length && <div className="card empty">{tr("لا يوجد شيء بانتظار موافقتك","Nothing is waiting for your approval")}</div>}
+    {list.map(t=>{ const late=t.due_at&&Date.parse(t.due_at)<=Date.now(), note=(notes[t.id]||"").trim(); return <article key={t.id} id={t.id} className="card">
+      <div><h2>{t.title}</h2><div className="small muted">{t.kind==="announcement"?tr("تعميم","Announcement"):tr("مهمة","Task")} · <bdi>{t.created_by_name}</bdi>{t.urgent?" · "+tr("عاجل","Urgent"):""}</div></div>
+      <Path t={t} approvers={approvers}/>
+      {t.body && <div className="pre" dir="auto">{t.body}</div>}<Files list={t.attachments}/>
+      <div className="small"><div><span className="muted">{tr("إلى: ","To: ")}</span><bdi>{audienceText(t,tr)}</bdi>{t.per_branch?" · "+tr("موظف واحد عن كل صيدلية","one person per pharmacy"):""}</div>
+        {t.due_at&&<div><span className="muted">{tr("الموعد النهائي: ","Deadline: ")}</span><b>{fmt(t.due_at,lang)}</b></div>}
+        {t.proof!=="none"&&<div className="muted">{t.proof==="required"?tr("يُطلب رفع ملف أو صورة","A file or photo is required"):tr("رفع ملف أو صورة اختياري","A file or photo is optional")}</div>}</div>
+      {late&&<div className="err">{tr("انتهى الموعد النهائي. أعدها للمرسل ليحدد موعدًا جديدًا.","The deadline has passed. Return it so the sender can set a new one.")}</div>}
+      <label className="fld">{tr("ملاحظة (مطلوبة عند الإعادة)","Note (required to return it)")}<textarea style={{minHeight:60}} maxLength={1000} value={notes[t.id]||""} onChange={e=>setNotes({...notes,[t.id]:e.target.value})}/></label>
+      <div className="row"><button type="button" className="btn" disabled={!!busy||late} onClick={()=>decide(t,true)}>{tr("موافقة","Approve")}</button>
+        <button type="button" className="btn sec" disabled={!!busy||!note} onClick={()=>decide(t,false)}>{tr("إعادة للمرسل","Return to sender")}</button></div>
+    </article>; })}
+  </div>;
+}
+function Track({me,sent,sel,setSel,approvers,resend,reload}){
   const {tr,lang,toast} = useT(); const [v,setV] = useState("all"); const [fr,setFr] = useState("all"); const [ask,setAsk] = useState(false);
   const t = sent.find(x=>x.id===sel);
   useEffect(()=>{ setFr("all"); window.scrollTo(0,0); },[sel]);
@@ -386,9 +429,13 @@ function Track({me,sent,sel,setSel,reload}){
           <div className="small muted">{ann?tr("تعميم","Announcement"):tr("مهمة","Task")} · <bdi>{audienceText(t,tr)}</bdi>{t.per_branch?" · "+tr("موظف واحد عن كل صيدلية","one person per pharmacy"):""}</div>
           <div className="small muted">{tr("أرسلها ","Sent by ")}<bdi>{t.created_by_name}</bdi> · {fmt(t.created_at,lang)}</div></div>
           {t.cancelled_at ? <span className="pill p-off">{tr("ألغاها ","Cancelled by ")}<bdi>{t.cancelled_by_name}</bdi></span> : t.due_at && <span className="small"><span className="muted">{tr("الموعد النهائي: ","Deadline: ")}</span><b>{fmt(t.due_at,lang)}</b></span>}</div>
+        {(t.status!=="released"||(t.approvals||[]).length>0) && <Path t={t} approvers={approvers}/>}
+        {(t.approvals||[]).filter(a=>a.note).map(a=><div key={a.level} className={a.approved?"small":"err"}><b><bdi>{a.by_name}</bdi>: </b>{a.note}</div>)}
         {t.body && <div className="pre" dir="auto">{t.body}</div>}<Files list={t.attachments}/>
+        {t.status!=="released" && <div className="row">{t.status==="returned"&&t.created_by===me.id&&<button type="button" className="btn" onClick={()=>resend(t)}>{tr("تعديل وإعادة الإرسال","Edit and send again")}</button>}
+          {t.status==="pending"&&mayCancel&&<button type="button" className="btn sec" onClick={()=>setAsk(true)}>{tr("سحب الطلب","Withdraw")}</button>}</div>}
       </div>
-      <div className="stats">
+      {t.status==="released" && <><div className="stats">
         <div className="stat"><b>{t.rows.length}</b><span>{tr("أُرسلت إلى","Released to")}</span></div>
         <div className="stat"><b>{t.rows.filter(r=>r.seen_at).length}</b><span>{tr("شوهدت","Seen")}</span></div>
         <div className="stat"><b>{c.ontime+c.late+c.done}</b><span>{ann?tr("اطّلعوا","Read"):tr("أُنجزت","Done")}</span></div>
@@ -403,21 +450,22 @@ function Track({me,sent,sel,setSel,reload}){
             {!ann&&<td className="small" style={{minWidth:160}}>{r.done_by===r.profile_id&&<>{r.note&&<div className="pre" dir="auto">{r.note}</div>}<Files list={r.files}/></>}</td>}</tr>)}
           {!list.length&&<tr><td colSpan="5" className="empty">{tr("لا أحد","No one")}</td></tr>}</tbody></table></div>
       </div>
+      </>}
       {ask && <div className="modal" onClick={e=>e.target===e.currentTarget&&setAsk(false)}><div className="box" role="dialog" aria-modal="true">
         <h2>{ann?tr("إلغاء هذا التعميم؟","Cancel this announcement?"):tr("إلغاء هذه المهمة؟","Cancel this task?")}</h2><div className="small">{tr("ستختفي من قائمة الموظفين ولن تُحتسب في سجلهم. يبقى سجلها هنا.","It disappears from employees' lists and won't count in their log. Its record stays here.")}</div>
         <div className="row"><button type="button" className="btn red" onClick={cancel}>{tr("نعم، إلغاء","Yes, cancel it")}</button><button type="button" className="btn sec" onClick={()=>setAsk(false)}>{tr("تراجع","Keep it")}</button></div></div></div>}
     </>;
   }
-  const st = x => { const c=count(x.rows,x); return x.cancelled_at?"off":c.missed?"late":c.open?"open":"done"; };
+  const st = x => { const c=count(x.rows,x); return x.cancelled_at?"off":x.status!=="released"?"wait":c.missed?"late":c.open?"open":"done"; };
   const list = sent.filter(x=>v==="all"||st(x)===v);
   return <>
-    <div><Seg value={v} onChange={setV} label={tr("تصفية","Filter")} options={[["all",tr("الكل","All")],["open",tr("جارية","In progress")],["late",tr("تجاوزت الموعد","Past deadline")],["done",tr("مكتملة","Complete")]]}/></div>
+    <div><Seg value={v} onChange={setV} label={tr("تصفية","Filter")} options={[["all",tr("الكل","All")],["open",tr("جارية","In progress")],["wait",tr("بانتظار الموافقة","In approval")],["late",tr("تجاوزت الموعد","Past deadline")],["done",tr("مكتملة","Complete")]]}/></div>
     {!list.length && <div className="card empty">{tr("لا يوجد شيء هنا","Nothing here")}</div>}
     {list.map(x=>{ const c=count(x.rows,x), n=x.rows.length, d=c.ontime+c.late+c.done; return <article key={x.id} className="card item"><button type="button" className="hd" style={{display:"grid",gap:8,justifyContent:"stretch",gridTemplateColumns:"minmax(0,1fr)"}} onClick={()=>setSel(x.id)}>
       <span className="row between" style={{alignItems:"flex-start",flexWrap:"nowrap"}}><span style={{minWidth:0}}><b>{x.title}</b><span className="small muted">{x.kind==="announcement"?tr("تعميم","Announcement"):tr("مهمة","Task")} · <bdi>{audienceText(x,tr)}</bdi>{x.created_by!==me.id&&<> · <bdi>{x.created_by_name}</bdi></>} · {fmt(x.created_at,lang)}</span></span>
-        <span className="side">{x.cancelled_at?<span className="pill p-off">{tr("ملغاة","Cancelled")}</span>:<b className="nw" dir="ltr">{d} / {n}</b>}{x.due_at&&!x.cancelled_at&&d<n&&<span className="small muted nw">{dueLabel(x,tr)}</span>}</span></span>
-      {!x.cancelled_at&&<Progress c={c} n={n} seen={x.rows.filter(r=>r.seen_at&&!r.done_at).length}/>}
-      {!x.cancelled_at&&<span className="row small" style={{gap:6}}><span className="pill p-off">{tr("أُرسلت","Released")} {n}</span><span className="pill p-pend">{tr("شوهدت","Seen")} {x.rows.filter(r=>r.seen_at).length}</span><span className="pill p-ok">{x.kind==="announcement"?tr("اطّلعوا","Read"):tr("أُنجزت","Done")} {d}</span>
+        <span className="side">{x.cancelled_at?<span className="pill p-off">{tr("ملغاة","Cancelled")}</span>:x.status==="pending"?<span className="pill p-pend">{tr("بانتظار: ","Waiting: ")}<bdi>{(approvers.find(a=>a.level===x.approval_level)||{}).names||""}</bdi></span>:x.status==="returned"?<span className="pill p-no">{tr("أُعيدت للتعديل","Returned")}</span>:<b className="nw" dir="ltr">{d} / {n}</b>}{x.due_at&&!x.cancelled_at&&x.status==="released"&&d<n&&<span className="small muted nw">{dueLabel(x,tr)}</span>}</span></span>
+      {!x.cancelled_at&&x.status==="released"&&<Progress c={c} n={n} seen={x.rows.filter(r=>r.seen_at&&!r.done_at).length}/>}
+      {!x.cancelled_at&&x.status==="released"&&<span className="row small" style={{gap:6}}><span className="pill p-off">{tr("أُرسلت","Released")} {n}</span><span className="pill p-pend">{tr("شوهدت","Seen")} {x.rows.filter(r=>r.seen_at).length}</span><span className="pill p-ok">{x.kind==="announcement"?tr("اطّلعوا","Read"):tr("أُنجزت","Done")} {d}</span>
         {c.late+c.missed>0&&<span className="pill p-no">{tr("متأخرة","Late")} {c.late+c.missed}</span>}</span>}
     </button></article>; })}
   </>;
@@ -458,7 +506,7 @@ function Levels({me,onChange}){
   const save = async (p,v) => { const {error}=await sb.rpc("fbt_set_level",{p_id:p.id,p_level:+v}); toast(error?errText(error):tr("تم الحفظ","Saved"),!!error); await load(); if(!error) onChange(p.id,+v); };
   const ql = q.trim().toLowerCase();
   return <div className="narrow"><div className="card">
-    <div><h1>{tr("مستويات الإدارة","Management levels")}</h1><div className="small muted">{tr("كل شخص يرسل المهام إلى من هم أدنى منه فقط، ولا يرى ما أرسله من هم أعلى منه لغيره. لا يُرسل أحد إلى نفس مستواه.","Each person sends only to people below them, not to their own level, and can't see what people above them sent to others.")}</div></div>
+    <div><h1>{tr("مستويات الإدارة","Management levels")}</h1><div className="small muted">{tr("كل شخص يرسل المهام إلى من هم أدنى منه فقط، ولا يرى ما أرسله من هم أعلى منه لغيره. لا يُرسل أحد إلى نفس مستواه. مهام المستويين 3 و4 تحتاج موافقة المستوى 2 ثم المستوى 1.","Each person sends only to people below them, not to their own level, and can't see what people above them sent to others. Tasks from levels 3 and 4 need approval from level 2, then level 1.")}</div></div>
     <input value={q} onChange={e=>setQ(e.target.value)} aria-label={tr("بحث","Search")} placeholder={tr("بحث بالاسم","Search by name")}/>
     {!rows ? <div className="empty">…</div> : <div className="tw"><table><tbody>{rows.filter(p=>!ql||(p.full_name+" "+(p.email||"")).toLowerCase().includes(ql)).map(p=><tr key={p.id}>
       <td><b>{p.full_name}</b>{p.id===me.id&&<span className="small muted"> {tr("(أنت)","(you)")}</span>}<div className="small muted" dir="ltr" style={{textAlign:"start"}}>{p.email}</div></td>
@@ -471,7 +519,7 @@ function App(){
   const [lang,setLang] = useState(()=>{ try{ return localStorage.getItem("lang")||"ar"; }catch(e){ return "ar"; } });
   const tr = useCallback((ar,en)=>lang==="ar"?ar:en,[lang]);
   const [session,setSession] = useState(undefined); const [me,setMe] = useState(null); const [err,setErr] = useState("");
-  const [mine,setMine] = useState(null); const [sent,setSent] = useState([]); const [people,setPeople] = useState([]);
+  const [mine,setMine] = useState(null); const [sent,setSent] = useState([]); const [people,setPeople] = useState([]); const [appr,setAppr] = useState([]); const [wait,setWait] = useState([]); const [draft,setDraft] = useState(null);
   const [from,setFrom] = useState(()=>addDays(-60)); const [to,setTo] = useState("");
   const [tab,setTab] = useState("mine"); const [sel,setSel] = useState(""); const [msg,setMsg] = useState(null); const [img,setImg] = useState(null);
   const toast = useCallback((text,bad)=>{ setMsg({text,bad,k:Date.now()}); clearTimeout(window.__t); window.__t=setTimeout(()=>setMsg(null),bad?6000:3500); },[]);
@@ -494,11 +542,13 @@ function App(){
       if (fresh && fresh.length) toast(tr("وصلك جديد: ","New for you: ")+fresh[0].task.title);      // theme.js also plays its ding
       if (sender){
         const since = riyadh(from||addDays(-60),"00:00"), until = to ? riyadh(to,"23:59") : new Date(Date.now()+864e5).toISOString();
-        const [ts,rs,pp] = await Promise.all([
-          fetchAll(()=>{ let q=sb.from("fb_tasks").select("*").gte("created_at",since).lte("created_at",until); q = me.level>=3 ? q.lte("creator_level",me.level) : q.eq("created_by",me.id); return q.order("created_at",{ascending:false}).order("id"); }),
+        const [ts,rs,pp,ap,wt] = await Promise.all([
+          fetchAll(()=>{ let q=sb.from("fb_tasks").select("*, approvals:fb_task_approvals(*)").gte("created_at",since).lte("created_at",until); q = me.level>=3 ? q.lte("creator_level",me.level) : q.eq("created_by",me.id); return q.order("created_at",{ascending:false}).order("id"); }),
           fetchAll(()=>sb.from("fb_task_recipients").select("*").gte("sent_at",since).lte("sent_at",until).order("task_id").order("profile_id")),
-          sb.rpc("fbt_people")]);
-        if (pp.error) throw pp.error;
+          sb.rpc("fbt_people"), sb.rpc("fbt_approvers"),
+          me.level>=4 ? fetchAll(()=>sb.from("fb_tasks").select("*, approvals:fb_task_approvals(*)").eq("status","pending").eq("approval_level",me.level).is("cancelled_at",null).order("created_at").order("id")) : []]);
+        if (pp.error||ap.error) throw pp.error||ap.error;
+        setAppr(ap.data||[]); setWait(wt);
         const by = {}; rs.forEach(r=>(by[r.task_id]=by[r.task_id]||[]).push(r));
         setSent(ts.map(t=>({...t,rows:(by[t.id]||[]).sort((x,y)=>(x.branch_name||"").localeCompare(y.branch_name||"")||x.full_name.localeCompare(y.full_name))}))); setPeople(pp.data||[]);
       }
@@ -514,10 +564,14 @@ function App(){
     setImg({url,name:f.name,pic:/\.(jpe?g|png|webp|gif|svg)$/i.test(f.name)});
   },[toast]);
 
-  const todo = (mine||[]).filter(r=>!r.done_at&&!r.task.cancelled_at).length;
-  useEffect(()=>{ document.title=(todo?`(${todo}) `:"")+"First Brand Tasks"; },[todo]);
-  const tabs = [["mine",tr("مهامي","My tasks"),todo],["new",tr("إرسال جديد","New")],["track",tr("المتابعة","Follow-up")],["log",tr("سجل الموظفين","Employee log")],me&&me.is_super&&["levels",tr("المستويات","Levels")]].filter(Boolean).filter(x=>sender||["mine","levels"].includes(x[0]));
-  const go = k => { setSel(""); setTab(k); };
+  const todo = (mine||[]).filter(r=>!r.done_at&&!r.task.cancelled_at).length, all = todo+(sender?wait.length:0);
+  useEffect(()=>{ document.title=(all?`(${all}) `:"")+"First Brand Tasks"; },[all]);
+  const tabs = [["mine",tr("مهامي","My tasks"),todo],me&&me.level>=4&&["approve",tr("الموافقات","Approvals"),wait.length],["new",tr("إرسال جديد","New")],["track",tr("المتابعة","Follow-up")],["log",tr("سجل الموظفين","Employee log")],me&&me.is_super&&["levels",tr("المستويات","Levels")]].filter(Boolean).filter(x=>sender||["mine","levels"].includes(x[0]));
+  const go = k => { setSel(""); setDraft(null); setTab(k); };
+  // links in e-mails and notifications also open approvals and sent tasks
+  const linked = React.useRef("");
+  useEffect(()=>{ const id=location.hash.slice(1); if(!id||linked.current===id||!mine) return; if(mine.some(r=>r.task_id===id)) linked.current=id;
+    else if(wait.some(t=>t.id===id)){ linked.current=id; setTab("approve"); } else if(sent.some(t=>t.id===id)){ linked.current=id; setTab("track"); setSel(id); } },[mine,wait,sent]);
   const active = tabs.some(x=>x[0]===tab) ? tab : "mine";
 
   return <Ctx.Provider value={{tr,lang,toast,openFile}}>
@@ -537,8 +591,9 @@ function App(){
         {(active==="track"&&!sel||active==="log") && <div className="row"><label className="row small">{tr("أُرسلت من","Sent from")}<input type="date" style={{width:"auto"}} value={from} max={to||undefined} onChange={e=>setFrom(e.target.value)}/></label>
           <label className="row small">{tr("إلى","to")}<input type="date" style={{width:"auto"}} value={to} min={from} onChange={e=>setTo(e.target.value)}/></label></div>}
         {active==="mine" && <Mine me={me} mine={mine} reload={load}/>}
-        {active==="new" && <Compose me={me} people={people} reload={load} goTrack={id=>{ setTab("track"); setSel(id); }}/>}
-        {active==="track" && <Track me={me} sent={sent} sel={sel} setSel={setSel} reload={load}/>}
+        {active==="new" && <Compose key={draft?draft.id:"new"} me={me} people={people} approvers={appr} draft={draft} reload={load} goTrack={id=>{ setDraft(null); setTab("track"); setSel(id); }}/>}
+        {active==="approve" && <Approvals me={me} list={wait} approvers={appr} reload={load}/>}
+        {active==="track" && <Track me={me} sent={sent} sel={sel} setSel={setSel} approvers={appr} resend={t=>{ setSel(""); setDraft(t); setTab("new"); window.scrollTo(0,0); }} reload={load}/>}
         {active==="log" && <Log sent={sent}/>}
         {active==="levels" && <Levels me={me} onChange={(id,l)=>id===me.id?setMe({...me,level:l}):load()}/>}
       </>}
