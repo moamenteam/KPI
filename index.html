@@ -117,6 +117,9 @@ const SB_URL = "https://occubmnoepgdysbyacgj.supabase.co";
 const SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9jY3VibW5vZXBnZHlzYnlhY2dqIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODg4NjYzMTksImV4cCI6MjEwNDQ0MjMxOX0.tATa_FtKbo6MMgaJX4XqrUqJeYnT3RSu9A03dt8fIyc";
 const sb = supabase.createClient(SB_URL, SB_KEY);
 
+/* stop task notifications for this account on this device when signing out */
+const dropPush = async () => { try{ const reg=await navigator.serviceWorker.getRegistration("./"); const s=reg&&await reg.pushManager.getSubscription(); if(s){ await sb.rpc("fbt_push_remove",{p_endpoint:s.endpoint}); await s.unsubscribe(); } }catch(e){} };
+
 /* ---------- helpers ---------- */
 const iso = d => d.toISOString().slice(0,10);
 const today = () => iso(new Date());
@@ -629,7 +632,7 @@ function App(){
       <div className="sp"/>
       {name && <span className="small" style={{opacity:.9}}>{name}</span>}
       <button onClick={()=>setLang(lang==="ar"?"en":"ar")}>{lang==="ar"?"EN":"ع"}</button>
-      {session && <button onClick={()=>{ setAdmin(""); sb.auth.signOut(); }}>{tr("خروج","Sign out")}</button>}
+      {session && <button onClick={()=>{ setAdmin(""); dropPush().then(()=>sb.auth.signOut()); }}>{tr("خروج","Sign out")}</button>}
     </div></header>
 
     <main>
