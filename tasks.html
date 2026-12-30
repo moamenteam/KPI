@@ -197,6 +197,8 @@ function Path({t,approvers}){
   </ol>;
 }
 const needsApproval = (me,approvers) => me.level<4 ? approvers : [];
+/* tabs chosen for this account in Home → Admin → Accounts & permissions; nothing chosen = all */
+const hasTab = (me,k) => !!me && (me.is_super || !(me.pages||[]).includes("tk_set") || me.pages.includes("tk_"+k));
 const LEVEL = {5:["المستوى 1 · الأعلى","Level 1 · top"],4:["المستوى 2 · الأدمن","Level 2 · admin"],3:["المستوى 3","Level 3"],2:["المستوى 4 · بقية الإدارة","Level 4 · others in management"],0:["موظف","Employee"]};
 
 /* ---------- small pieces ---------- */
@@ -432,7 +434,7 @@ function Track({me,sent,sel,setSel,approvers,resend,reload}){
         {(t.status!=="released"||(t.approvals||[]).length>0) && <Path t={t} approvers={approvers}/>}
         {(t.approvals||[]).filter(a=>a.note).map(a=><div key={a.level} className={a.approved?"small":"err"}><b><bdi>{a.by_name}</bdi>: </b>{a.note}</div>)}
         {t.body && <div className="pre" dir="auto">{t.body}</div>}<Files list={t.attachments}/>
-        {t.status!=="released" && <div className="row">{t.status==="returned"&&t.created_by===me.id&&<button type="button" className="btn" onClick={()=>resend(t)}>{tr("تعديل وإعادة الإرسال","Edit and send again")}</button>}
+        {t.status!=="released" && <div className="row">{t.status==="returned"&&t.created_by===me.id&&hasTab(me,"new")&&<button type="button" className="btn" onClick={()=>resend(t)}>{tr("تعديل وإعادة الإرسال","Edit and send again")}</button>}
           {t.status==="pending"&&mayCancel&&<button type="button" className="btn sec" onClick={()=>setAsk(true)}>{tr("سحب الطلب","Withdraw")}</button>}</div>}
       </div>
       {t.status==="released" && <><div className="stats">
@@ -566,13 +568,13 @@ function App(){
 
   const todo = (mine||[]).filter(r=>!r.done_at&&!r.task.cancelled_at).length, all = todo+(sender?wait.length:0);
   useEffect(()=>{ document.title=(all?`(${all}) `:"")+"First Brand Tasks"; },[all]);
-  const tabs = [["mine",tr("مهامي","My tasks"),todo],me&&me.level>=4&&["approve",tr("الموافقات","Approvals"),wait.length],["new",tr("إرسال جديد","New")],["track",tr("المتابعة","Follow-up")],["log",tr("سجل الموظفين","Employee log")],me&&me.is_super&&["levels",tr("المستويات","Levels")]].filter(Boolean).filter(x=>sender||["mine","levels"].includes(x[0]));
+  const tabs = [["mine",tr("مهامي","My tasks"),todo],me&&me.level>=4&&["approve",tr("الموافقات","Approvals"),wait.length],["new",tr("إرسال جديد","New")],["track",tr("المتابعة","Follow-up")],["log",tr("سجل الموظفين","Employee log")],me&&me.is_super&&["levels",tr("المستويات","Levels")]].filter(Boolean).filter(x=>["approve","levels"].includes(x[0])||hasTab(me,x[0])&&(sender||x[0]==="mine"));
   const go = k => { setSel(""); setDraft(null); setTab(k); };
   // links in e-mails and notifications also open approvals and sent tasks
   const linked = React.useRef("");
   useEffect(()=>{ const id=location.hash.slice(1); if(!id||linked.current===id||!mine) return; if(mine.some(r=>r.task_id===id)) linked.current=id;
-    else if(wait.some(t=>t.id===id)){ linked.current=id; setTab("approve"); } else if(sent.some(t=>t.id===id)){ linked.current=id; setTab("track"); setSel(id); } },[mine,wait,sent]);
-  const active = tabs.some(x=>x[0]===tab) ? tab : "mine";
+    else if(wait.some(t=>t.id===id)){ linked.current=id; setTab("approve"); } else if(hasTab(me,"track")&&sent.some(t=>t.id===id)){ linked.current=id; setTab("track"); setSel(id); } },[mine,wait,sent]);
+  const active = tabs.some(x=>x[0]===tab) ? tab : tabs.length ? tabs[0][0] : "";
 
   return <Ctx.Provider value={{tr,lang,toast,openFile}}>
     <header className="top"><div className="in">
@@ -582,16 +584,17 @@ function App(){
       <button type="button" className="lnk" onClick={()=>setLang(lang==="ar"?"en":"ar")}>{lang==="ar"?"EN":"ع"}</button>
       {session && <button type="button" className="lnk" onClick={()=>push.off().catch(()=>{}).then(()=>sb.auth.signOut())}>{tr("خروج","Sign out")}</button>}
     </div></header>
-    {tabs.length>1 && me && <nav className="tabs"><div className="in">{tabs.map(([k,l,n])=><button type="button" key={k} className={"tab"+(active===k?" on":"")} aria-current={active===k?"page":undefined} onClick={()=>go(k)}>{l}{n>0&&<span className="badge">{n}</span>}</button>)}</div></nav>}
+    {me && tabs.length>1 && <nav className="tabs"><div className="in">{tabs.map(([k,l,n])=><button type="button" key={k} className={"tab"+(active===k?" on":"")} aria-current={active===k?"page":undefined} onClick={()=>go(k)}>{l}{n>0&&<span className="badge">{n}</span>}</button>)}</div></nav>}
     <main className="wrap">
       {err && <div className="err">{/fb_task|fbt_/.test(err)?tr("شغّل ملف tasks.sql في Supabase أولًا. ","Run tasks.sql in Supabase first. "):""}{err}</div>}
       {session===null && <div className="card empty">{tr("سجّل الدخول من الصفحة الرئيسية أولًا.","Sign in from the home page first.")}<div><a href="./index.html">{tr("تسجيل الدخول","Sign in")}</a></div></div>}
       {session && !err && (!me||!mine) && <div className="empty">…</div>}
+      {me && mine && !tabs.length && <div className="card empty">{tr("صفحة المهام غير مفعّلة لحسابك. تواصل مع الإدارة.","The Tasks page isn't enabled for your account. Ask management.")}</div>}
       {me && mine && <>
         {(active==="track"&&!sel||active==="log") && <div className="row"><label className="row small">{tr("أُرسلت من","Sent from")}<input type="date" style={{width:"auto"}} value={from} max={to||undefined} onChange={e=>setFrom(e.target.value)}/></label>
           <label className="row small">{tr("إلى","to")}<input type="date" style={{width:"auto"}} value={to} min={from} onChange={e=>setTo(e.target.value)}/></label></div>}
         {active==="mine" && <Mine me={me} mine={mine} reload={load}/>}
-        {active==="new" && <Compose key={draft?draft.id:"new"} me={me} people={people} approvers={appr} draft={draft} reload={load} goTrack={id=>{ setDraft(null); setTab("track"); setSel(id); }}/>}
+        {active==="new" && <Compose key={draft?draft.id:"new"} me={me} people={people} approvers={appr} draft={draft} reload={load} goTrack={id=>{ setDraft(null); setTab(hasTab(me,"track")?"track":"mine"); setSel(id); }}/>}
         {active==="approve" && <Approvals me={me} list={wait} approvers={appr} reload={load}/>}
         {active==="track" && <Track me={me} sent={sent} sel={sel} setSel={setSel} approvers={appr} resend={t=>{ setSel(""); setDraft(t); setTab("new"); window.scrollTo(0,0); }} reload={load}/>}
         {active==="log" && <Log sent={sent}/>}
